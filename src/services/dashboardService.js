@@ -1,53 +1,43 @@
 import Guest from '../models/Guest.js';
+import ListeningDaily, { LEGACY_GUEST_SONG_ID } from '../models/ListeningDaily.js';
 import User from '../models/User.js';
-import UserSongStats from '../models/UserSongStats.js';
 import { IST_TIME_ZONE, getIstDayBounds } from '../utils/istDayKey.js';
 import { resolveReportRange } from '../utils/reportRange.js';
 
 export async function getAdminDashboard(rangeInput) {
   const { range, from, to, start, end, bucket, keys } = resolveReportRange(rangeInput);
   const createdMatch = { createdAt: { $gte: start, $lt: end } };
-  const playedMatch = { lastPlayedAt: { $gte: start, $lt: end } };
-  const guestListeningMatch = {
-    lastActiveAt: { $gte: start, $lt: end },
-    totalListenedMs: { $gt: 0 },
-  };
+  // Listening figures come from per-day rows, so a range only counts time
+  // actually listened inside it (not lifetime totals of recently played songs).
+  const dailyMatch = { dayKey: { $gte: from, $lte: to } };
 
   const [
     newUsers,
     newGuests,
     conversions,
-    playedTotals,
-    userListenedMs,
-    guestListenedMs,
+    listeningByBucket,
     usersByBucket,
     guestsByBucket,
     conversionsByBucket,
-    playedByBucket,
-    userListenedByBucket,
-    guestListenedByBucket,
     recentPlayRows,
     recentUserRows,
   ] = await Promise.all([
     User.countDocuments(createdMatch),
     Guest.countDocuments(createdMatch),
     Guest.countDocuments({ convertedAt: { $gte: start, $lt: end } }),
-    countPlayed(playedMatch),
-    sumListenedMs(UserSongStats, playedMatch),
-    sumListenedMs(Guest, guestListeningMatch),
+    listeningTotalsByBucket(dailyMatch, bucket),
     countsByBucket(User, createdMatch, 'createdAt', bucket),
     countsByBucket(Guest, createdMatch, 'createdAt', bucket),
     countsByBucket(Guest, { convertedAt: { $gte: start, $lt: end } }, 'convertedAt', bucket),
-    playedByBucketQuery(playedMatch, bucket),
-    listenedByBucket(UserSongStats, playedMatch, 'lastPlayedAt', bucket),
-    listenedByBucket(Guest, guestListeningMatch, 'lastActiveAt', bucket),
-    UserSongStats.find({ lastPlayedAt: { $ne: null } })
+    ListeningDaily.find({ listenerType: 'user' })
       .sort({ lastPlayedAt: -1 })
       .limit(5)
       .populate('userId', 'name')
       .lean(),
     User.find().sort({ createdAt: -1 }).limit(5).select('name email createdAt').lean(),
   ]);
+
+  const { totals: playedTotals, byBucket: playedByBucket } = listeningByBucket;
 
   return {
     range,
@@ -59,7 +49,7 @@ export async function getAdminDashboard(rangeInput) {
       conversions,
       usersPlayed: playedTotals.usersPlayed,
       songsPlayed: playedTotals.songsPlayed,
-      listenedMs: userListenedMs + guestListenedMs,
+      listenedMs: playedTotals.listenedMs,
     },
     series: keys.map((key) => {
       const played = playedByBucket.get(key);
@@ -71,7 +61,7 @@ export async function getAdminDashboard(rangeInput) {
         conversions: conversionsByBucket.get(key) ?? 0,
         usersPlayed: played?.usersPlayed ?? 0,
         songsPlayed: played?.songsPlayed ?? 0,
-        listenedMs: (userListenedByBucket.get(key) ?? 0) + (guestListenedByBucket.get(key) ?? 0),
+        listenedMs: played?.listenedMs ?? 0,
       };
     }),
     recentPlays: recentPlayRows.map((row) => {
@@ -131,75 +121,59 @@ async function countsByBucket(Model, match, dateField, bucket) {
   return new Map(rows.map((row) => [row._id, row.count]));
 }
 
-async function countPlayed(match) {
-  const [row] = await UserSongStats.aggregate([
-    { $match: match },
-    {
-      $group: {
-        _id: null,
-        users: { $addToSet: '$userId' },
-        songs: { $addToSet: '$songId' },
-      },
-    },
-    {
-      $project: {
-        usersPlayed: { $size: '$users' },
-        songsPlayed: { $size: '$songs' },
-      },
-    },
-  ]);
-
-  return {
-    usersPlayed: row?.usersPlayed ?? 0,
-    songsPlayed: row?.songsPlayed ?? 0,
+/**
+ * Range totals and per-bucket figures from ListeningDaily in one query.
+ * usersPlayed counts registered users only (as before); songsPlayed and
+ * listenedMs include guests.
+ */
+async function listeningTotalsByBucket(match, bucket) {
+  const userIdIfUser = {
+    $cond: [{ $eq: ['$listenerType', 'user'] }, '$listenerId', '$$REMOVE'],
   };
-}
-
-async function playedByBucketQuery(match, bucket) {
-  const rows = await UserSongStats.aggregate([
-    { $match: match },
-    {
-      $group: {
-        _id: bucketExpression('lastPlayedAt', bucket),
-        users: { $addToSet: '$userId' },
-        songs: { $addToSet: '$songId' },
+  const groupFields = {
+    users: { $addToSet: userIdIfUser },
+    songs: {
+      $addToSet: {
+        $cond: [{ $eq: ['$songId', LEGACY_GUEST_SONG_ID] }, '$$REMOVE', '$songId'],
       },
     },
-    {
-      $project: {
-        usersPlayed: { $size: '$users' },
-        songsPlayed: { $size: '$songs' },
-      },
-    },
-  ]);
+    listenedMs: { $sum: '$listenedMs' },
+  };
+  const project = {
+    usersPlayed: { $size: '$users' },
+    songsPlayed: { $size: '$songs' },
+    listenedMs: 1,
+  };
+  const bucketKey = bucket === 'month' ? { $substrBytes: ['$dayKey', 0, 7] } : '$dayKey';
 
-  return new Map(
-    rows.map((row) => [
-      row._id,
-      { usersPlayed: row.usersPlayed, songsPlayed: row.songsPlayed },
-    ])
-  );
-}
-
-async function sumListenedMs(Model, match) {
-  const [row] = await Model.aggregate([
-    { $match: match },
-    { $group: { _id: null, listenedMs: { $sum: '$totalListenedMs' } } },
-  ]);
-  return row?.listenedMs ?? 0;
-}
-
-async function listenedByBucket(Model, match, dateField, bucket) {
-  const rows = await Model.aggregate([
+  const [facet] = await ListeningDaily.aggregate([
     { $match: match },
     {
-      $group: {
-        _id: bucketExpression(dateField, bucket),
-        listenedMs: { $sum: '$totalListenedMs' },
+      $facet: {
+        totals: [{ $group: { _id: null, ...groupFields } }, { $project: project }],
+        byBucket: [{ $group: { _id: bucketKey, ...groupFields } }, { $project: project }],
       },
     },
   ]);
-  return new Map(rows.map((row) => [row._id, row.listenedMs]));
+
+  const totalsRow = facet?.totals?.[0];
+  return {
+    totals: {
+      usersPlayed: totalsRow?.usersPlayed ?? 0,
+      songsPlayed: totalsRow?.songsPlayed ?? 0,
+      listenedMs: totalsRow?.listenedMs ?? 0,
+    },
+    byBucket: new Map(
+      (facet?.byBucket ?? []).map((row) => [
+        row._id,
+        {
+          usersPlayed: row.usersPlayed,
+          songsPlayed: row.songsPlayed,
+          listenedMs: row.listenedMs ?? 0,
+        },
+      ])
+    ),
+  };
 }
 
 function playedUser(value) {

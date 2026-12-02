@@ -1,4 +1,5 @@
 import Guest from '../models/Guest.js';
+import ListeningDaily from '../models/ListeningDaily.js';
 import { success, successPaginated } from '../utils/apiResponse.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -190,6 +191,8 @@ export const deleteGuest = asyncHandler(async (req, res) => {
   if (!guest) {
     throw new AppError('Guest not found', 404);
   }
+
+  await ListeningDaily.deleteMany({ listenerType: 'guest', listenerId: guest.deviceId });
 
   success(res, { deleted: true, id: guest._id.toString() });
 });

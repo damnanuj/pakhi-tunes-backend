@@ -75,14 +75,34 @@ export async function getLiveCount(now = new Date()) {
   });
 }
 
-async function trackDeviceOnDay(dayKey, deviceId) {
-  const day = await ensureUsageDay(dayKey);
-  if (!day.deviceIds.includes(deviceId)) {
-    day.deviceIds.push(deviceId);
-    day.uniqueDevices = day.deviceIds.length;
-    await day.save();
+/**
+ * Atomic day-counter update. Never load-modify-save AppUsageDay: concurrent
+ * heartbeats would overwrite each other's counts.
+ */
+async function bumpUsageDay(dayKey, { inc = {}, max = {} } = {}) {
+  const update = { $setOnInsert: { dayKey } };
+  if (Object.keys(inc).length) update.$inc = inc;
+  if (Object.keys(max).length) update.$max = max;
+  try {
+    await AppUsageDay.updateOne({ dayKey }, update, { upsert: true });
+  } catch (error) {
+    // Two first writes of the day can race on the unique dayKey; retry once.
+    if (error?.code !== 11000) throw error;
+    await AppUsageDay.updateOne({ dayKey }, update);
   }
-  return day;
+}
+
+/** Add the device to the day's unique set and keep uniqueDevices in sync, atomically. */
+async function trackDeviceOnDay(dayKey, deviceId) {
+  await bumpUsageDay(dayKey);
+  await AppUsageDay.updateOne({ dayKey, deviceIds: { $ne: deviceId } }, [
+    {
+      $set: {
+        deviceIds: { $setUnion: [{ $ifNull: ['$deviceIds', []] }, [deviceId]] },
+      },
+    },
+    { $set: { uniqueDevices: { $size: '$deviceIds' } } },
+  ]);
 }
 
 export async function heartbeatPresence({
@@ -122,14 +142,11 @@ export async function heartbeatPresence({
       ...trackFields,
     });
 
-    const day = await ensureUsageDay(dayKey);
-    day.totalSessions = (day.totalSessions ?? 0) + 1;
-    if (!day.deviceIds.includes(normalizedDeviceId)) {
-      day.deviceIds.push(normalizedDeviceId);
-      day.uniqueDevices = day.deviceIds.length;
-    }
-    await day.save();
+    await bumpUsageDay(dayKey, { inc: { totalSessions: 1 } });
+    await trackDeviceOnDay(dayKey, normalizedDeviceId);
   } else {
+    // The device was added to the session's day when the session was created,
+    // so an ongoing heartbeat only touches the session itself.
     session.lastSeenAt = now;
     session.platform = normalizedPlatform;
     session.appVersion = version;
@@ -138,7 +155,6 @@ export async function heartbeatPresence({
     }
     Object.assign(session, trackFields);
     await session.save();
-    await trackDeviceOnDay(session.dayKey, normalizedDeviceId);
   }
 
   return session;
@@ -153,15 +169,19 @@ export async function closePresenceSession(session, endedAt = new Date()) {
   const start = session.startedAt ? new Date(session.startedAt) : end;
   const durationMs = Math.max(0, end.getTime() - start.getTime());
 
-  session.endedAt = end;
-  session.durationMs = durationMs;
-  await session.save();
+  // Claim the close atomically so two closers (end + stale sweep) never both
+  // add this session's duration to the day.
+  const claimed = await PresenceSession.findOneAndUpdate(
+    { _id: session._id, endedAt: null },
+    { $set: { endedAt: end, durationMs } },
+    { new: true }
+  );
+  if (!claimed) {
+    return session;
+  }
 
-  const day = await ensureUsageDay(session.dayKey);
-  day.totalDurationMs = (day.totalDurationMs ?? 0) + durationMs;
-  await day.save();
-
-  return session;
+  await bumpUsageDay(claimed.dayKey, { inc: { totalDurationMs: durationMs } });
+  return claimed;
 }
 
 export async function endPresence(deviceId) {
@@ -187,13 +207,18 @@ export async function closeStalePresenceSessions(now = new Date()) {
   const staleSessions = await PresenceSession.find({
     endedAt: null,
     lastSeenAt: { $lt: cutoff },
-  });
+  })
+    .select({ _id: 1, startedAt: 1, lastSeenAt: 1, dayKey: 1, endedAt: 1 })
+    .lean();
 
-  let closed = 0;
-  for (const session of staleSessions) {
-    await closePresenceSession(session, now);
-    closed += 1;
-  }
+  // The app stopped sending heartbeats, so the session really ended at its
+  // last heartbeat, not when this job happened to notice.
+  const results = await Promise.all(
+    staleSessions.map((session) =>
+      closePresenceSession(session, new Date(session.lastSeenAt ?? now))
+    )
+  );
+  const closed = results.filter((session) => session?.endedAt).length;
 
   return { closed, cutoff: cutoff.toISOString() };
 }
@@ -201,18 +226,21 @@ export async function closeStalePresenceSessions(now = new Date()) {
 export async function sampleLivePeakForToday(now = new Date()) {
   const dayKey = getIstDayKey(now);
   const liveCount = await getLiveCount(now);
-  const day = await ensureUsageDay(dayKey);
 
-  if (liveCount > (day.peakLiveCount ?? 0)) {
-    day.peakLiveCount = liveCount;
-    day.peakAt = now;
-    await day.save();
-  }
+  // Only raise the peak (and its time) when this sample beats it.
+  await bumpUsageDay(dayKey);
+  await AppUsageDay.updateOne(
+    { dayKey, peakLiveCount: { $lt: liveCount } },
+    { $set: { peakLiveCount: liveCount, peakAt: now } }
+  );
+  const day = await AppUsageDay.findOne({ dayKey })
+    .select({ peakLiveCount: 1, peakAt: 1 })
+    .lean();
 
   return {
     dayKey,
     liveCount,
-    peakLiveCount: day.peakLiveCount,
-    peakAt: day.peakAt,
+    peakLiveCount: day?.peakLiveCount ?? liveCount,
+    peakAt: day?.peakAt ?? null,
   };
 }
