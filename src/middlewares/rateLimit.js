@@ -246,6 +246,15 @@ export const limiters = {
     keyGenerator: userKey,
     methods: ['GET'],
   }),
+  // Lyrics are opened by hand, about once per song, so 30/min only stops
+  // scraping through this endpoint. Counts /songs/:id/lyrics only.
+  lyricsRead: createLimiter({
+    windowMs: MINUTE,
+    limit: 30,
+    keyGenerator: userKey,
+    methods: ['GET'],
+    skip: (req) => !/^\/[^/]+\/lyrics$/.test(req.path),
+  }),
 
   // Public read-only content.
   publicRead: createLimiter({
@@ -309,7 +318,7 @@ export const routeLimits = [
   ['/sessions/nearby', [limiters.nearby]],
   ['/sessions', [limiters.sessionsRead, limiters.sessionPosition, limiters.sessionsWrite]],
   ['/top-artists', [limiters.catalogBurst, limiters.catalogRead]],
-  ['/songs', [limiters.catalogBurst, limiters.catalogRead]],
+  ['/songs', [limiters.catalogBurst, limiters.lyricsRead, limiters.catalogRead]],
   ['/albums', [limiters.catalogBurst, limiters.catalogRead]],
   ['/genres', [limiters.catalogBurst, limiters.catalogRead]],
   ['/new-releases', [limiters.catalogBurst, limiters.catalogRead]],

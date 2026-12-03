@@ -1,9 +1,14 @@
 import { searchCatalog, searchCategory } from '../scrapers/catalogSearchScraper.js';
 import { fetchSongByToken } from '../scrapers/songDetailsScraper.js';
+import { fetchSongLyrics } from '../scrapers/songLyricsScraper.js';
 import { fetchSongSuggestions } from '../scrapers/songSuggestionsScraper.js';
 import { success, successPaginated } from '../utils/apiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { CATALOG_CACHE_TTL, getOrSet } from '../utils/catalogCache.js';
 
+const SONG_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const LYRICS_HTTP_MAX_AGE_SEC = 24 * 60 * 60;
+const NO_LYRICS_HTTP_MAX_AGE_SEC = 60 * 60;
 const DEFAULT_LIMIT = 20;
 const DEFAULT_OFFSET = 0;
 const SUGGESTIONS_MAX_LIMIT = 40;
@@ -86,6 +91,57 @@ export const getSong = asyncHandler(async (req, res) => {
     });
   }
   success(res, song);
+});
+
+export const getSongLyrics = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const baseUrl = process.env.SCRAPER_SOURCE_BASE_URL;
+
+  if (!baseUrl) {
+    return res.status(400).json({
+      data: null,
+      error: { message: 'Missing SCRAPER_SOURCE_BASE_URL' },
+      isSuccess: false,
+    });
+  }
+  // The id becomes part of the cache key, so only accept catalog-style ids.
+  if (!id || !SONG_ID_PATTERN.test(id)) {
+    return res.status(400).json({
+      data: null,
+      error: { message: 'Invalid song id' },
+      isSuccess: false,
+    });
+  }
+
+  let cached;
+  try {
+    cached = await getOrSet(
+      `lyrics:${id}`,
+      (payload) => (payload.found ? CATALOG_CACHE_TTL.lyrics : CATALOG_CACHE_TTL.lyricsMissing),
+      async () => {
+        const lyrics = await fetchSongLyrics(baseUrl, id);
+        return lyrics ? { found: true, lyrics } : { found: false };
+      }
+    );
+  } catch {
+    return res.status(502).json({
+      data: null,
+      error: { message: 'Lyrics unavailable' },
+      isSuccess: false,
+    });
+  }
+
+  if (!cached.found) {
+    res.set('Cache-Control', `public, max-age=${NO_LYRICS_HTTP_MAX_AGE_SEC}`);
+    return res.status(404).json({
+      data: null,
+      error: { message: 'No lyrics for this song' },
+      isSuccess: false,
+    });
+  }
+
+  res.set('Cache-Control', `public, max-age=${LYRICS_HTTP_MAX_AGE_SEC}`);
+  success(res, cached.lyrics);
 });
 
 export const getSongSuggestions = asyncHandler(async (req, res) => {

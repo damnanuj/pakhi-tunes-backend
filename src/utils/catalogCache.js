@@ -7,6 +7,8 @@ export const CATALOG_CACHE_TTL = {
   genres: TWO_DAYS_MS,
   topArtists: TWO_DAYS_MS,
   newReleases: ONE_HOUR_MS,
+  lyrics: 30 * 24 * ONE_HOUR_MS,
+  lyricsMissing: 24 * ONE_HOUR_MS,
 };
 
 function isFresh(entry) {
@@ -18,6 +20,7 @@ function isFresh(entry) {
  * Otherwise one caller runs fetcher and saves the result. Concurrent callers
  * for the same key wait on that refresh instead of fetching again.
  * A second server process can still fetch once on its own. That is acceptable.
+ * ttlMs is a number, or (payload) => ms when the window depends on the result.
  */
 export function createGetOrSet(store) {
   const inflight = new Map();
@@ -34,7 +37,8 @@ export function createGetOrSet(store) {
       if (isFresh(again)) return again.payload;
 
       const payload = await fetcher();
-      await store.upsert(key, payload, new Date(Date.now() + ttlMs));
+      const ttl = typeof ttlMs === 'function' ? ttlMs(payload) : ttlMs;
+      await store.upsert(key, payload, new Date(Date.now() + ttl));
       return payload;
     })().finally(() => {
       inflight.delete(key);
