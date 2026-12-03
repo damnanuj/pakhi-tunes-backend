@@ -23,6 +23,7 @@ import playlistRoutes from './routes/playlistRoutes.js';
 import catalogPlaylistRoutes from './routes/catalogPlaylistRoutes.js';
 import deviceRoutes from './routes/deviceRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
+import recapRoutes from './routes/recapRoutes.js';
 import { errorHandler } from './middlewares/errorHandler.js';
 import { limiters, routeLimits } from './middlewares/rateLimit.js';
 
@@ -67,6 +68,7 @@ app.use('/listening', listeningRoutes);
 app.use('/dashboard', dashboardRoutes);
 app.use('/devices', deviceRoutes);
 app.use('/notifications', notificationRoutes);
+app.use('/recap', recapRoutes);
 
 app.use(errorHandler);
 

@@ -295,6 +295,15 @@ export const limiters = {
     methods: ['POST', 'PUT', 'PATCH', 'DELETE'],
   }),
 
+  // Year-end recap. The response is cached per user, so a person opens it a
+  // few times at most; 20/min only stops someone hammering the endpoint.
+  recapRead: createLimiter({
+    windowMs: MINUTE,
+    limit: 20,
+    keyGenerator: userKey,
+    methods: ['GET'],
+  }),
+
   // Notification create / send / resend. Mounted in notificationRoutes.js.
   notificationSend: createLimiter({
     windowMs: MINUTE,
@@ -332,4 +341,5 @@ export const routeLimits = [
   ['/dashboard', [limiters.userRead]],
   ['/devices', [limiters.anonDevices, limiters.userRead]],
   ['/notifications', [limiters.userRead, limiters.userWrite]],
+  ['/recap', [limiters.recapRead]],
 ];

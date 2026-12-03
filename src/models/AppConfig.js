@@ -29,6 +29,11 @@ const appConfigSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    // Year-end recap window. Off by default; admins set year + dates.
+    recapEnabled: { type: Boolean, default: false },
+    recapYear: { type: Number, default: null },
+    recapStartsAt: { type: Date, default: null },
+    recapEndsAt: { type: Date, default: null },
   },
   { timestamps: true }
 );
