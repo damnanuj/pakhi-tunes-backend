@@ -341,5 +341,5 @@ export const routeLimits = [
   ['/dashboard', [limiters.userRead]],
   ['/devices', [limiters.anonDevices, limiters.userRead]],
   ['/notifications', [limiters.userRead, limiters.userWrite]],
-  ['/recap', [limiters.recapRead]],
+  ['/recap', [limiters.recapRead, limiters.userWrite]],
 ];

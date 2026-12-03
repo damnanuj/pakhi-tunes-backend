@@ -3,10 +3,10 @@ import PlayHistory from '../models/PlayHistory.js';
 import User from '../models/User.js';
 import UserSongStats from '../models/UserSongStats.js';
 import { searchCategory } from '../scrapers/catalogSearchScraper.js';
+import { RECAP_FIRST_YEAR } from '../utils/appConfigShared.js';
 import { CATALOG_CACHE_TTL, getOrSet } from '../utils/catalogCache.js';
 import { getIstDayBounds, getIstDayKey } from '../utils/istDayKey.js';
 
-export const RECAP_FIRST_YEAR = 2025;
 const MIN_MINUTES_FOR_FULL_RECAP = 30;
 const TOP_SONGS = 5;
 const TOP_ARTISTS = 3;

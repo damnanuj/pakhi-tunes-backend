@@ -29,7 +29,8 @@ export const getAppConfig = asyncHandler(async (req, res) => {
   const doc = await findLiveAppConfig();
   const enriched = await enrichConfigFromLiveRelease(doc);
   const clientVersion = req.get('x-app-version')?.trim() || null;
-  success(res, resolvePublicConfig(enriched, clientVersion));
+  // req.user is set by optionalAuth; it only affects the recap preview for admins.
+  success(res, resolvePublicConfig(enriched, clientVersion, req.user));
 });
 
 export const getAdminAppConfig = asyncHandler(async (req, res) => {
