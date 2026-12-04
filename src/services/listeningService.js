@@ -10,6 +10,7 @@ import { getIstDayBounds, getIstDayKey } from '../utils/istDayKey.js';
 import { resolveReportRange } from '../utils/reportRange.js';
 import { LIVE_WINDOW_MS } from './presenceService.js';
 import { normalizeDeviceId } from './guestService.js';
+import { escapeRegex } from '../utils/escapeRegex.js';
 
 export const GUEST_LISTENING_LIMIT_MS = 120 * 60 * 1000;
 
@@ -47,10 +48,6 @@ function listWindow(options = {}) {
   const limit = Math.max(1, Number(options.limit) || 10);
   const offset = Math.max(0, Number(options.offset) || 0);
   return { limit, offset };
-}
-
-function escapeRegex(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /** dayKey filter for a report range. YYYY-MM-DD strings compare in date order. */

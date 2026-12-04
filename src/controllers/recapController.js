@@ -1,9 +1,10 @@
-import User from '../models/User.js';
-import { getRecap, parseRecapYear } from '../services/recapService.js';
-import { getRecapSettings, resolveRecapState } from '../services/recapSettingsService.js';
+import { getRecap } from '../services/recapService.js';
+import { isRecapOpenFor } from '../services/recapSettingsService.js';
+import { hasViewedRecap, markRecapViewed as saveRecapViewed } from '../services/recapViewService.js';
 import { success } from '../utils/apiResponse.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { parseRecapYear } from '../utils/recapYear.js';
 
 function requireRecapYear(raw) {
   const year = parseRecapYear(raw);
@@ -19,9 +20,7 @@ function requireRecapYear(raw) {
  */
 export const getMyRecap = asyncHandler(async (req, res) => {
   const year = requireRecapYear(req.params.year);
-
-  const state = resolveRecapState(await getRecapSettings(), req.user);
-  if (!state.active || state.year !== year) {
+  if (!(await isRecapOpenFor(req.user, year))) {
     throw new AppError('Recap not available', 404);
   }
 
@@ -33,20 +32,12 @@ export const getMyRecap = asyncHandler(async (req, res) => {
 /** GET /recap/:year/viewed — has this user opened that year's recap? */
 export const getRecapViewed = asyncHandler(async (req, res) => {
   const year = requireRecapYear(req.params.year);
-  const user = await User.findById(req.user.id).select('recapViewedYears').lean();
-  if (!user) throw new AppError('User not found', 404);
-
-  success(res, { viewed: (user.recapViewedYears ?? []).includes(year) });
+  success(res, { viewed: await hasViewedRecap(req.user.id, year) });
 });
 
 /** PUT /recap/:year/viewed — remember that this user opened the recap. */
 export const markRecapViewed = asyncHandler(async (req, res) => {
   const year = requireRecapYear(req.params.year);
-  const result = await User.updateOne(
-    { _id: req.user.id },
-    { $addToSet: { recapViewedYears: year } }
-  );
-  if (!result.matchedCount) throw new AppError('User not found', 404);
-
+  await saveRecapViewed(req.user.id, year);
   success(res, { viewed: true });
 });

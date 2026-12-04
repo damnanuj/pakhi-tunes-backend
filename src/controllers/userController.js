@@ -6,13 +6,10 @@ import { terminateSessionsByHost } from '../services/sessionLifecycleService.js'
 import { success, successPaginated } from '../utils/apiResponse.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { escapeRegex } from '../utils/escapeRegex.js';
 
 const DEFAULT_LIMIT = 20;
 const DEFAULT_OFFSET = 0;
-
-function escapeRegex(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 function parsePagination(query) {
   const limit = Math.max(1, Math.min(100, parseInt(query.limit, 10) || DEFAULT_LIMIT));

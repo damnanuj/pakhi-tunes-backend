@@ -24,6 +24,7 @@ const userSongStatsSchema = new mongoose.Schema(
 
 userSongStatsSchema.index({ userId: 1, songId: 1 }, { unique: true });
 userSongStatsSchema.index({ userId: 1, totalListenedMs: -1 });
+userSongStatsSchema.index({ userId: 1, createdAt: 1 });
 userSongStatsSchema.index({ songId: 1, totalListenedMs: -1 });
 userSongStatsSchema.index({ lastPlayedAt: -1 });
 

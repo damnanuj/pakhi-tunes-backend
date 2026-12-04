@@ -1,28 +1,29 @@
 import RecapSettings from '../models/RecapSettings.js';
-import { AppError } from '../utils/AppError.js';
+import { validateRecapSettingsPatch } from '../utils/recapValidation.js';
 
-export const RECAP_FIRST_YEAR = 2025;
-
-const DEFAULT_RECAP_SETTINGS = {
+const DEFAULT_RECAP_SETTINGS = Object.freeze({
   enabled: false,
   year: null,
   startsAt: null,
   endsAt: null,
-};
-
-const PATCHABLE_FIELDS = new Set(['enabled', 'year', 'startsAt', 'endsAt']);
+});
 
 // Read on every app launch (/app-config) and every recap event, but changed
 // rarely by an admin, so keep it in memory briefly. Cleared on update.
 const SETTINGS_CACHE_MS = 30_000;
 let settingsCache = { value: null, expiresAt: 0 };
 
-/** The single settings document as a plain object, or the defaults. */
+/** The stored settings document, or the defaults when none exists. */
+async function loadSettingsDoc() {
+  return (await RecapSettings.findOne().lean()) ?? { ...DEFAULT_RECAP_SETTINGS };
+}
+
+/** The recap settings, served from a short in-memory cache. */
 export async function getRecapSettings() {
   if (settingsCache.value && Date.now() < settingsCache.expiresAt) {
     return settingsCache.value;
   }
-  const value = (await RecapSettings.findOne().lean()) ?? { ...DEFAULT_RECAP_SETTINGS };
+  const value = await loadSettingsDoc();
   settingsCache = { value, expiresAt: Date.now() + SETTINGS_CACHE_MS };
   return value;
 }
@@ -46,65 +47,10 @@ export function resolveRecapState(settings, user = null, now = new Date()) {
   return { active: Boolean(settings.enabled) && inWindow, year };
 }
 
-function parseDate(body, key, updates) {
-  if (!(key in body)) return;
-  const value = body[key];
-  if (value === null || value === '') {
-    updates[key] = null;
-    return;
-  }
-  const date = typeof value === 'string' ? new Date(value) : null;
-  if (!date || Number.isNaN(date.getTime())) {
-    throw new AppError(`${key} must be an ISO date or null`, 400);
-  }
-  updates[key] = date;
-}
-
-/**
- * Validates a PATCH body. The start/end order is checked against the merged
- * result, so changing only one date can never leave an inverted window.
- */
-export function validateRecapSettingsPatch(body, current = DEFAULT_RECAP_SETTINGS) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    throw new AppError('Request body must be a JSON object', 400);
-  }
-
-  const unknownKeys = Object.keys(body).filter((key) => !PATCHABLE_FIELDS.has(key));
-  if (unknownKeys.length > 0) {
-    throw new AppError(`Unknown fields: ${unknownKeys.join(', ')}`, 400);
-  }
-
-  const updates = {};
-
-  if ('enabled' in body) {
-    if (typeof body.enabled !== 'boolean') {
-      throw new AppError('enabled must be a boolean', 400);
-    }
-    updates.enabled = body.enabled;
-  }
-
-  if ('year' in body) {
-    const year = body.year;
-    if (year !== null && (!Number.isInteger(year) || year < RECAP_FIRST_YEAR || year > 9999)) {
-      throw new AppError(`year must be a year from ${RECAP_FIRST_YEAR} or null`, 400);
-    }
-    updates.year = year;
-  }
-
-  parseDate(body, 'startsAt', updates);
-  parseDate(body, 'endsAt', updates);
-
-  if (Object.keys(updates).length === 0) {
-    throw new AppError('At least one field is required', 400);
-  }
-
-  const startsAt = 'startsAt' in updates ? updates.startsAt : current.startsAt;
-  const endsAt = 'endsAt' in updates ? updates.endsAt : current.endsAt;
-  if (startsAt && endsAt && new Date(startsAt) >= new Date(endsAt)) {
-    throw new AppError('endsAt must be after startsAt', 400);
-  }
-
-  return updates;
+/** True when `year` is the recap that is open for this caller right now. */
+export async function isRecapOpenFor(user, year) {
+  const state = resolveRecapState(await getRecapSettings(), user);
+  return state.active && state.year === year;
 }
 
 function toIsoOrNull(value) {
@@ -129,8 +75,7 @@ export function toAdminRecapSettings(settings) {
 /** Applies a validated patch to the single settings document, creating it if needed. */
 export async function updateRecapSettings(body) {
   // Validate against the stored values, never the cache.
-  const current = (await RecapSettings.findOne().lean()) ?? { ...DEFAULT_RECAP_SETTINGS };
-  const updates = validateRecapSettingsPatch(body, current);
+  const updates = validateRecapSettingsPatch(body, await loadSettingsDoc());
   const updated = await RecapSettings.findOneAndUpdate({}, { $set: updates }, {
     upsert: true,
     new: true,
