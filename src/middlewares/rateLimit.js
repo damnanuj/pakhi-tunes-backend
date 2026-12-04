@@ -297,6 +297,22 @@ export const limiters = {
 
   // Year-end recap. The response is cached per user, so a person opens it a
   // few times at most; 20/min only stops someone hammering the endpoint.
+  // Recap engagement events (fire-and-forget from the app). Their own bucket
+  // so they never eat into the user's general write budget.
+  recapEvents: createLimiter({
+    windowMs: MINUTE,
+    limit: 60,
+    keyGenerator: userKey,
+    methods: ['POST'],
+    skip: (req) => !/\/events$/.test(req.path),
+  }),
+  // Other recap writes: mark viewed (PUT) and admin settings (PATCH).
+  recapWrite: createLimiter({
+    windowMs: MINUTE,
+    limit: 20,
+    keyGenerator: userKey,
+    methods: ['PUT', 'PATCH'],
+  }),
   recapRead: createLimiter({
     windowMs: MINUTE,
     limit: 20,
@@ -341,5 +357,5 @@ export const routeLimits = [
   ['/dashboard', [limiters.userRead]],
   ['/devices', [limiters.anonDevices, limiters.userRead]],
   ['/notifications', [limiters.userRead, limiters.userWrite]],
-  ['/recap', [limiters.recapRead, limiters.userWrite]],
+  ['/recap', [limiters.recapRead, limiters.recapEvents, limiters.recapWrite]],
 ];

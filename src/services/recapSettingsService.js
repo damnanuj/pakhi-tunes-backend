@@ -12,9 +12,19 @@ const DEFAULT_RECAP_SETTINGS = {
 
 const PATCHABLE_FIELDS = new Set(['enabled', 'year', 'startsAt', 'endsAt']);
 
+// Read on every app launch (/app-config) and every recap event, but changed
+// rarely by an admin, so keep it in memory briefly. Cleared on update.
+const SETTINGS_CACHE_MS = 30_000;
+let settingsCache = { value: null, expiresAt: 0 };
+
 /** The single settings document as a plain object, or the defaults. */
 export async function getRecapSettings() {
-  return (await RecapSettings.findOne().lean()) ?? { ...DEFAULT_RECAP_SETTINGS };
+  if (settingsCache.value && Date.now() < settingsCache.expiresAt) {
+    return settingsCache.value;
+  }
+  const value = (await RecapSettings.findOne().lean()) ?? { ...DEFAULT_RECAP_SETTINGS };
+  settingsCache = { value, expiresAt: Date.now() + SETTINGS_CACHE_MS };
+  return value;
 }
 
 /**
@@ -118,12 +128,15 @@ export function toAdminRecapSettings(settings) {
 
 /** Applies a validated patch to the single settings document, creating it if needed. */
 export async function updateRecapSettings(body) {
-  const current = await getRecapSettings();
+  // Validate against the stored values, never the cache.
+  const current = (await RecapSettings.findOne().lean()) ?? { ...DEFAULT_RECAP_SETTINGS };
   const updates = validateRecapSettingsPatch(body, current);
-  return RecapSettings.findOneAndUpdate({}, { $set: updates }, {
+  const updated = await RecapSettings.findOneAndUpdate({}, { $set: updates }, {
     upsert: true,
     new: true,
     lean: true,
     setDefaultsOnInsert: true,
   });
+  settingsCache = { value: null, expiresAt: 0 };
+  return updated;
 }
