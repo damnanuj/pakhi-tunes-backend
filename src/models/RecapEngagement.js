@@ -29,5 +29,6 @@ const recapEngagementSchema = new mongoose.Schema(
 
 recapEngagementSchema.index({ year: 1, userId: 1 }, { unique: true });
 recapEngagementSchema.index({ year: 1, completed: 1 });
+recapEngagementSchema.index({ year: 1, updatedAt: -1 });
 
 export default mongoose.model('RecapEngagement', recapEngagementSchema);
