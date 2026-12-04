@@ -4,12 +4,21 @@ import {
   getRecapViewed,
   markRecapViewed,
 } from '../controllers/recapController.js';
+import {
+  getRecapSettingsAdmin,
+  patchRecapSettings,
+} from '../controllers/recapSettingsController.js';
 import { auth } from '../middlewares/auth.js';
 import { ensureDbConnection } from '../middlewares/ensureDbConnection.js';
+import { requireAdmin } from '../middlewares/requireAdmin.js';
 
 const router = Router();
 
 router.use(ensureDbConnection);
+
+// Admin: the recap window. Registered before /:year so "settings" is not a year.
+router.get('/settings', auth, requireAdmin, getRecapSettingsAdmin);
+router.patch('/settings', auth, requireAdmin, patchRecapSettings);
 
 router.get('/:year/viewed', auth, getRecapViewed);
 router.put('/:year/viewed', auth, markRecapViewed);

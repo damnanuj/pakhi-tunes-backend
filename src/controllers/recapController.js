@@ -1,10 +1,9 @@
 import User from '../models/User.js';
 import { getRecap, parseRecapYear } from '../services/recapService.js';
+import { getRecapSettings, resolveRecapState } from '../services/recapSettingsService.js';
 import { success } from '../utils/apiResponse.js';
-import { resolveRecapState } from '../utils/appConfigShared.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { findLiveAppConfig } from './appConfigController.js';
 
 function requireRecapYear(raw) {
   const year = parseRecapYear(raw);
@@ -16,12 +15,12 @@ function requireRecapYear(raw) {
  * GET /recap/:year — the signed-in user's own recap.
  * The user always comes from the token, never from the URL, so one user
  * can never read another user's recap. Only served while that year's recap
- * is open in AppConfig (admins can preview it early).
+ * is open in RecapSettings (admins can preview it early).
  */
 export const getMyRecap = asyncHandler(async (req, res) => {
   const year = requireRecapYear(req.params.year);
 
-  const state = resolveRecapState(await findLiveAppConfig(), req.user);
+  const state = resolveRecapState(await getRecapSettings(), req.user);
   if (!state.active || state.year !== year) {
     throw new AppError('Recap not available', 404);
   }

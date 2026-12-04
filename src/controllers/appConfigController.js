@@ -1,4 +1,5 @@
 import AppConfig from '../models/AppConfig.js';
+import { getRecapSettings, resolveRecapState } from '../services/recapSettingsService.js';
 import { success } from '../utils/apiResponse.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import {
@@ -30,7 +31,8 @@ export const getAppConfig = asyncHandler(async (req, res) => {
   const enriched = await enrichConfigFromLiveRelease(doc);
   const clientVersion = req.get('x-app-version')?.trim() || null;
   // req.user is set by optionalAuth; it only affects the recap preview for admins.
-  success(res, resolvePublicConfig(enriched, clientVersion, req.user));
+  const recap = resolveRecapState(await getRecapSettings(), req.user);
+  success(res, resolvePublicConfig(enriched, clientVersion, recap));
 });
 
 export const getAdminAppConfig = asyncHandler(async (req, res) => {

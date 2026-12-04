@@ -3,7 +3,7 @@ import PlayHistory from '../models/PlayHistory.js';
 import User from '../models/User.js';
 import UserSongStats from '../models/UserSongStats.js';
 import { searchCategory } from '../scrapers/catalogSearchScraper.js';
-import { RECAP_FIRST_YEAR } from '../utils/appConfigShared.js';
+import { RECAP_FIRST_YEAR } from './recapSettingsService.js';
 import { CATALOG_CACHE_TTL, getOrSet } from '../utils/catalogCache.js';
 import { getIstDayBounds, getIstDayKey } from '../utils/istDayKey.js';
 

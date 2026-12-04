@@ -20,13 +20,7 @@ export const APP_CONFIG_DEFAULTS = {
   forceUpdateMessage:
     'This version of Pakhi Tunes is no longer supported. Please update to continue using the app.',
   releaseSections: [],
-  recapEnabled: false,
-  recapYear: null,
-  recapStartsAt: null,
-  recapEndsAt: null,
 };
-
-export const RECAP_FIRST_YEAR = 2025;
 
 export const PATCHABLE_APP_CONFIG_FIELDS = new Set([
   'updateAvailable',
@@ -40,10 +34,6 @@ export const PATCHABLE_APP_CONFIG_FIELDS = new Set([
   'forceUpdateTitle',
   'forceUpdateMessage',
   'releaseSections',
-  'recapEnabled',
-  'recapYear',
-  'recapStartsAt',
-  'recapEndsAt',
 ]);
 
 export const PATCHABLE_RELEASE_FIELDS = new Set([
@@ -92,38 +82,7 @@ export function normalizeConfigFields(config = APP_CONFIG_DEFAULTS) {
     latestVersion,
     minSupportedVersion,
     softUpdateEnabled: Boolean(source.softUpdateEnabled),
-    recapEnabled: Boolean(source.recapEnabled),
-    recapYear: source.recapYear ?? null,
-    recapStartsAt: source.recapStartsAt ?? null,
-    recapEndsAt: source.recapEndsAt ?? null,
   };
-}
-
-function toIsoOrNull(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
-
-/**
- * Whether the year-end recap is open for this caller.
- * Open = enabled, a year is set, and now is inside the window (an empty
- * start or end counts as open on that side). Admins see it whenever a year
- * is set, so it can be checked on a real phone before launch.
- */
-export function resolveRecapState(configInput, user = null, now = new Date()) {
-  const config = normalizeConfigFields(configInput ?? APP_CONFIG_DEFAULTS);
-  const year = Number.isInteger(config.recapYear) ? config.recapYear : null;
-  if (!year) return { active: false, year: null };
-
-  if (user?.role === 'admin') return { active: true, year };
-
-  const startsAt = config.recapStartsAt ? new Date(config.recapStartsAt) : null;
-  const endsAt = config.recapEndsAt ? new Date(config.recapEndsAt) : null;
-  const inWindow =
-    (!startsAt || now >= startsAt) && (!endsAt || now < endsAt);
-
-  return { active: Boolean(config.recapEnabled) && inWindow, year };
 }
 
 async function findReleaseForVersion(version) {
@@ -245,7 +204,8 @@ function resolveUpdateFlags(config, clientVersion) {
   return { forceUpdate: false, updateAvailable: false };
 }
 
-export function resolvePublicConfig(doc, clientVersion = null, user = null) {
+/** recap: the caller's { active, year }, worked out from RecapSettings. */
+export function resolvePublicConfig(doc, clientVersion = null, recap = { active: false, year: null }) {
   const config = normalizeConfigFields(doc ?? APP_CONFIG_DEFAULTS);
   const { forceUpdate, updateAvailable } = resolveUpdateFlags(
     config,
@@ -260,7 +220,7 @@ export function resolvePublicConfig(doc, clientVersion = null, user = null) {
     title: forceUpdate ? config.forceUpdateTitle : config.updateTitle,
     message: forceUpdate ? config.forceUpdateMessage : config.updateMessage,
     releaseSections: normalizeReleaseSections(config.releaseSections),
-    recap: resolveRecapState(config, user),
+    recap,
     updatedAt: config.updatedAt
       ? new Date(config.updatedAt).toISOString()
       : null,
@@ -290,10 +250,6 @@ export function toAdminConfig(configInput, doc = null) {
     forceUpdateTitle: config.forceUpdateTitle,
     forceUpdateMessage: config.forceUpdateMessage,
     releaseSections: normalizeReleaseSections(config.releaseSections),
-    recapEnabled: Boolean(config.recapEnabled),
-    recapYear: config.recapYear ?? null,
-    recapStartsAt: toIsoOrNull(config.recapStartsAt),
-    recapEndsAt: toIsoOrNull(config.recapEndsAt),
     versionPolicySummary,
     updatedAt: config.updatedAt
       ? new Date(config.updatedAt).toISOString()
@@ -352,21 +308,6 @@ function validateBooleanField(body, key, updates) {
   }
 }
 
-function validateDateField(body, key, updates) {
-  if (key in body) {
-    const value = body[key];
-    if (value === null || value === '') {
-      updates[key] = null;
-      return;
-    }
-    const date = typeof value === 'string' ? new Date(value) : null;
-    if (!date || Number.isNaN(date.getTime())) {
-      throw new AppError(`${key} must be an ISO date or null`, 400);
-    }
-    updates[key] = date;
-  }
-}
-
 function validateStringField(body, key, updates) {
   if (key in body) {
     if (typeof body[key] !== 'string') {
@@ -393,25 +334,6 @@ export function validateAppConfigPatchBody(body) {
   validateBooleanField(body, 'updateAvailable', updates);
   validateBooleanField(body, 'forceUpdate', updates);
   validateBooleanField(body, 'softUpdateEnabled', updates);
-  validateBooleanField(body, 'recapEnabled', updates);
-  validateDateField(body, 'recapStartsAt', updates);
-  validateDateField(body, 'recapEndsAt', updates);
-
-  if ('recapYear' in body) {
-    const year = body.recapYear;
-    if (year !== null && (!Number.isInteger(year) || year < RECAP_FIRST_YEAR || year > 9999)) {
-      throw new AppError(`recapYear must be a year from ${RECAP_FIRST_YEAR} or null`, 400);
-    }
-    updates.recapYear = year;
-  }
-
-  if (
-    updates.recapStartsAt &&
-    updates.recapEndsAt &&
-    updates.recapStartsAt >= updates.recapEndsAt
-  ) {
-    throw new AppError('recapEndsAt must be after recapStartsAt', 400);
-  }
 
   for (const key of [
     'latestVersion',
