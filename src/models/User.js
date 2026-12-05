@@ -30,6 +30,8 @@ const userSchema = new mongoose.Schema(
       default: 'user',
     },
     isBanned: { type: Boolean, default: false },
+    /** Years whose recap this user has opened; stops the recap popup. */
+    recapViewedYears: { type: [Number], default: [] },
     authProvider: {
       type: String,
       enum: ['password', 'google', 'both'],

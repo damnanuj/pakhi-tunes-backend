@@ -102,6 +102,11 @@ export function createLimiter({ windowMs, limit, keyGenerator, methods, skip }) 
   });
 }
 
+/** /recap/settings and everything under it (admin only). */
+function isRecapAdminPath(req) {
+  return req.path === '/settings' || req.path.startsWith('/settings/');
+}
+
 // ---------- named limiters ----------
 
 const GLOBAL_SKIP_POST = new Set([
@@ -295,6 +300,42 @@ export const limiters = {
     methods: ['POST', 'PUT', 'PATCH', 'DELETE'],
   }),
 
+  // ----- Year-end recap (/recap). Admin paths (/settings...) have their own
+  // bucket so admin paging never shares a user's small recap budget.
+  // Engagement events: fire-and-forget from the app, so a separate bucket that
+  // never eats into the user's general write budget.
+  recapEvents: createLimiter({
+    windowMs: MINUTE,
+    limit: 60,
+    keyGenerator: userKey,
+    methods: ['POST'],
+    skip: (req) => !/\/events$/.test(req.path),
+  }),
+  // Mark viewed (PUT). The recap itself is cached per user, so a person opens
+  // it a few times at most; 20/min only stops someone hammering the endpoint.
+  recapWrite: createLimiter({
+    windowMs: MINUTE,
+    limit: 20,
+    keyGenerator: userKey,
+    methods: ['PUT', 'PATCH'],
+    skip: isRecapAdminPath,
+  }),
+  recapRead: createLimiter({
+    windowMs: MINUTE,
+    limit: 20,
+    keyGenerator: userKey,
+    methods: ['GET'],
+    skip: isRecapAdminPath,
+  }),
+  // Admin settings and engagement pages.
+  recapAdmin: createLimiter({
+    windowMs: MINUTE,
+    limit: 120,
+    keyGenerator: userKey,
+    methods: ['GET', 'PATCH'],
+    skip: (req) => !isRecapAdminPath(req),
+  }),
+
   // Notification create / send / resend. Mounted in notificationRoutes.js.
   notificationSend: createLimiter({
     windowMs: MINUTE,
@@ -332,4 +373,5 @@ export const routeLimits = [
   ['/dashboard', [limiters.userRead]],
   ['/devices', [limiters.anonDevices, limiters.userRead]],
   ['/notifications', [limiters.userRead, limiters.userWrite]],
+  ['/recap', [limiters.recapAdmin, limiters.recapRead, limiters.recapEvents, limiters.recapWrite]],
 ];

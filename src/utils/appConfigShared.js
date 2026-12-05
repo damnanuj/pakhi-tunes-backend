@@ -204,7 +204,8 @@ function resolveUpdateFlags(config, clientVersion) {
   return { forceUpdate: false, updateAvailable: false };
 }
 
-export function resolvePublicConfig(doc, clientVersion = null) {
+/** recap: the caller's { active, year }, worked out from RecapSettings. */
+export function resolvePublicConfig(doc, clientVersion = null, recap = { active: false, year: null }) {
   const config = normalizeConfigFields(doc ?? APP_CONFIG_DEFAULTS);
   const { forceUpdate, updateAvailable } = resolveUpdateFlags(
     config,
@@ -219,6 +220,7 @@ export function resolvePublicConfig(doc, clientVersion = null) {
     title: forceUpdate ? config.forceUpdateTitle : config.updateTitle,
     message: forceUpdate ? config.forceUpdateMessage : config.updateMessage,
     releaseSections: normalizeReleaseSections(config.releaseSections),
+    recap,
     updatedAt: config.updatedAt
       ? new Date(config.updatedAt).toISOString()
       : null,

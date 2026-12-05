@@ -13,14 +13,11 @@ import {
   getActiveTokens,
 } from './deviceService.js';
 import { AppError } from '../utils/AppError.js';
+import { escapeRegex } from '../utils/escapeRegex.js';
 
 const RETRY_DELAY_MS = 2_000;
 const SENDABLE_STATUSES = new Set(['draft', 'scheduled']);
 const RESENDABLE_STATUSES = new Set(['sent', 'failed', 'cancelled']);
-
-function escapeRegex(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
