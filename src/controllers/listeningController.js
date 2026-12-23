@@ -17,6 +17,7 @@ import {
   resolveListeningAnalyticsDayKey,
 } from '../services/listeningService.js';
 import { isValidIstDayKey } from '../utils/istDayKey.js';
+import { applyListenSignal, applySafely, listenerKeyFrom } from '../services/tasteService.js';
 
 const DEFAULT_LIMIT = 10;
 const DEFAULT_OFFSET = 0;
@@ -55,7 +56,12 @@ export const report = asyncHandler(async (req, res) => {
     throw new AppError(error.message || 'Invalid listening payload', 400);
   }
 
-  if (payload.listenedMs <= 0) {
+  const { taste, ...listening } = payload;
+  const tasteKey = listenerKeyFrom({ userId: req.user?.id, deviceId });
+
+  if (listening.listenedMs <= 0) {
+    // → a skip in the first second still teaches the taste profile
+    if (taste) await applySafely(() => applyListenSignal(tasteKey, taste));
     success(res, {
       recorded: false,
       guestRemainingMs: req.user?.id ? null : GUEST_LISTENING_LIMIT_MS,
@@ -67,8 +73,11 @@ export const report = asyncHandler(async (req, res) => {
   const result = await reportListening({
     userId: req.user?.id ?? null,
     deviceId,
-    ...payload,
+    ...listening,
   });
+
+  // → after reportListening, so the repeat-play check sees this play
+  if (taste) await applySafely(() => applyListenSignal(tasteKey, taste));
 
   success(res, result);
 });

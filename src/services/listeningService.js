@@ -11,6 +11,7 @@ import { resolveReportRange } from '../utils/reportRange.js';
 import { LIVE_WINDOW_MS } from './presenceService.js';
 import { normalizeDeviceId } from './guestService.js';
 import { escapeRegex } from '../utils/escapeRegex.js';
+import { normalizeTasteSong } from './tasteService.js';
 
 export const GUEST_LISTENING_LIMIT_MS = 120 * 60 * 1000;
 
@@ -143,6 +144,27 @@ export function normalizeListeningPayload(body = {}) {
     listenedMs: capListenedMs(body.listenedMs, durationSec),
     // Older app builds do not send newPlay: every report from them was one play.
     newPlay: body.newPlay !== false,
+    taste: normalizeTasteSignal(body, durationSec),
+  };
+}
+
+const END_REASONS = new Set(['completed', 'skipped', 'stopped']);
+
+/**
+ * Only the last report of a play carries endReason → that is the one the taste
+ * profile learns from. Older builds never send it, so they never touch taste.
+ */
+function normalizeTasteSignal(body, durationSec) {
+  const endReason = typeof body.endReason === 'string' ? body.endReason : '';
+  if (!END_REASONS.has(endReason)) return null;
+
+  return {
+    ...normalizeTasteSong(body),
+    endReason,
+    durationSec,
+    playedMs: Math.max(0, Number(body.playedMs) || 0),
+    sourceType: typeof body.sourceType === 'string' ? body.sourceType.trim() : '',
+    sourceId: typeof body.sourceId === 'string' ? body.sourceId.trim() : '',
   };
 }
 
