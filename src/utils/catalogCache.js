@@ -9,6 +9,10 @@ export const CATALOG_CACHE_TTL = {
   newReleases: ONE_HOUR_MS,
   lyrics: 30 * 24 * ONE_HOUR_MS,
   lyricsMissing: 24 * ONE_HOUR_MS,
+  languageArtists: TWO_DAYS_MS,
+  artistPage: TWO_DAYS_MS,
+  charts: 24 * ONE_HOUR_MS,
+  playlistSongs: 6 * ONE_HOUR_MS,
 };
 
 function isFresh(entry) {

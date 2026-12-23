@@ -98,8 +98,19 @@ function addSongScores(scores, song, { artist = 0, language = 0, album = 0 }) {
   if (song.albumId) scores.add('albums', song.albumId, song.albumName, album);
 }
 
+// → { $inc, $set } + { $set, $push } → one update, operators merged field by field
+function mergeUpdates(...updates) {
+  const merged = {};
+  for (const update of updates) {
+    for (const [op, fields] of Object.entries(update ?? {})) {
+      merged[op] = { ...merged[op], ...fields };
+    }
+  }
+  return merged;
+}
+
 async function writeScores(key, update, extra = {}) {
-  const merged = { ...update, ...extra };
+  const merged = mergeUpdates(update, extra);
   if (!Object.keys(merged).length) return;
   await decayIfDue(key);
   await TasteProfile.updateOne(
@@ -261,6 +272,102 @@ export async function applyPlaylistAdd(key, body) {
     album: WEIGHTS.playlistAdd / 2,
   });
   await writeScores(key, scores.build());
+}
+
+// ---------------------------------------------------------------------------
+// Taste setup picks
+// ---------------------------------------------------------------------------
+
+/** → listener from a request: logged-in user, else the X-Device-Id header */
+export function listenerKeyFromRequest(req) {
+  return listenerKeyFrom({
+    userId: req.user?.id,
+    deviceId: req.get?.('x-device-id') ?? req.query?.deviceId ?? req.body?.deviceId,
+  });
+}
+
+function diffById(before = [], after = []) {
+  const id = (item) => (typeof item === 'string' ? item : item?.id);
+  const beforeIds = new Set(before.map(id));
+  const afterIds = new Set(after.map(id));
+  return {
+    added: after.filter((item) => !beforeIds.has(id(item))),
+    removed: before.filter((item) => !afterIds.has(id(item))),
+  };
+}
+
+const PICK_FIELDS = {
+  languages: 'languages',
+  artists: 'artists',
+  albums: 'albums',
+  genres: 'genres',
+};
+
+/**
+ * Save the setup picks. Only the difference with the previous picks is
+ * scored, so saving the same picks twice never double counts.
+ * `playlistArtists(id)` → top artists of a picked playlist (+2 each).
+ */
+export async function saveTastePicks(key, picks, { status, playlistArtists } = {}) {
+  if (!key) return null;
+  const previous = (await getTasteProfile(key))?.picks ?? {};
+  const scores = createScoreUpdate();
+  const $set = {};
+
+  for (const [pickField, scoreField] of Object.entries(PICK_FIELDS)) {
+    if (!picks[pickField]) continue;
+    const { added, removed } = diffById(previous[pickField], picks[pickField]);
+    for (const item of added) scores.add(scoreField, item.id ?? item, item.name ?? item, WEIGHTS.pick);
+    for (const item of removed) scores.add(scoreField, item.id ?? item, '', -WEIGHTS.pick);
+    $set[`picks.${pickField}`] = picks[pickField];
+  }
+
+  if (picks.playlists) {
+    const { added, removed } = diffById(previous.playlists, picks.playlists);
+    const changes = [
+      ...added.slice(0, 5).map((p) => [p.id, WEIGHTS.playlistPickArtist]),
+      ...removed.slice(0, 5).map((p) => [p.id, -WEIGHTS.playlistPickArtist]),
+    ];
+    const artistLists = playlistArtists
+      ? await Promise.all(changes.map(([id]) => playlistArtists(id).catch(() => [])))
+      : [];
+    changes.forEach(([, weight], i) => {
+      for (const artist of artistLists[i] ?? []) scores.add('artists', artist.id, artist.name, weight);
+    });
+    $set['picks.playlists'] = picks.playlists;
+  }
+
+  if (status === 'completed') {
+    $set['picks.completedAt'] = new Date();
+    $set['picks.skippedAt'] = null;
+  } else if (status === 'skipped') {
+    $set['picks.skippedAt'] = new Date();
+  }
+
+  await writeScores(key, scores.build(), { $set });
+  return getTasteProfile(key);
+}
+
+/** → what the app needs to show: picks + learned top lists */
+export function toTasteSummary(profile) {
+  const picks = profile?.picks ?? {};
+  return {
+    picks: {
+      languages: picks.languages ?? [],
+      artists: picks.artists ?? [],
+      albums: picks.albums ?? [],
+      playlists: picks.playlists ?? [],
+      genres: picks.genres ?? [],
+    },
+    isCompleted: Boolean(picks.completedAt),
+    completedAt: picks.completedAt ?? null,
+    skippedAt: picks.skippedAt ?? null,
+    top: {
+      languages: topEntries(profile, 'languages', 5),
+      artists: topEntries(profile, 'artists', 10),
+      genres: topEntries(profile, 'genres', 5),
+    },
+  };
 }
 
 /** → never throws: taste updates must not break the request that triggered them */

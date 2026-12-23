@@ -42,6 +42,7 @@ const tasteProfileSchema = new mongoose.Schema(
       artists: { type: [pickSchema], default: [] },
       albums: { type: [pickSchema], default: [] },
       playlists: { type: [pickSchema], default: [] },
+      genres: { type: [String], default: [] },
       completedAt: { type: Date, default: null },
       skippedAt: { type: Date, default: null },
     },

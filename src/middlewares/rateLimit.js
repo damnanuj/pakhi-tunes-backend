@@ -364,6 +364,7 @@ export const routeLimits = [
   ['/genres', [limiters.catalogBurst, limiters.catalogRead]],
   ['/new-releases', [limiters.catalogBurst, limiters.catalogRead]],
   ['/catalog-playlists', [limiters.catalogBurst, limiters.catalogRead]],
+  ['/taste', [limiters.catalogBurst, limiters.catalogRead, limiters.userWrite]],
   ['/app-config', [limiters.publicRead, limiters.adminWrite]],
   ['/app-releases', [limiters.publicRead, limiters.adminWrite]],
   ['/apps', [limiters.appsRead, limiters.appReviewCreate, limiters.appDownloadCount]],

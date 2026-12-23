@@ -1,0 +1,94 @@
+import { fetchArtistPage } from '../scrapers/artistPageScraper.js';
+import { scrapeArtistSongs } from '../scrapers/artistSongsScraper.js';
+import { scrapeCatalogPlaylist } from '../scrapers/catalogPlaylistScraper.js';
+import { fetchLanguageCharts } from '../scrapers/chartsScraper.js';
+import { scrapeNewReleases } from '../scrapers/newReleasesScraper.js';
+import { CATALOG_CACHE_TTL, getOrSet } from '../utils/catalogCache.js';
+
+/**
+ * Cached catalog lookups shared by the taste setup, Up Next and mixes.
+ * Every call is safe: on upstream failure it returns an empty result
+ * (and caches nothing), so one dead source never breaks a whole list.
+ */
+
+const baseUrl = () => process.env.SCRAPER_SOURCE_BASE_URL;
+
+async function cached(key, ttl, fetcher, empty) {
+  try {
+    return await getOrSet(key, ttl, async () => {
+      const value = await fetcher();
+      if (value == null) throw new Error('empty upstream result');
+      return value;
+    });
+  } catch {
+    return empty;
+  }
+}
+
+/** → { artist, albums, playlists, similarArtists } or null */
+export function getArtistPage(artistId) {
+  return cached(
+    `artistPage:${artistId}`,
+    CATALOG_CACHE_TTL.artistPage,
+    () => fetchArtistPage(baseUrl(), artistId),
+    null
+  );
+}
+
+/** → most popular songs of one artist */
+export function getArtistTopSongs(artistId, limit = 20) {
+  return cached(
+    `artistTopSongs:${artistId}:${limit}`,
+    CATALOG_CACHE_TTL.artistPage,
+    async () => (await scrapeArtistSongs(artistId, limit, 0)).songs,
+    []
+  );
+}
+
+/** → charts for one language, language-named charts first */
+export async function getLanguageCharts(language) {
+  const charts = await cached(
+    `charts:${language}`,
+    CATALOG_CACHE_TTL.charts,
+    async () => {
+      const list = await fetchLanguageCharts(baseUrl(), language);
+      return list.length ? list : null;
+    },
+    []
+  );
+  return [...charts].sort((a, b) => Number(b.isLanguageChart) - Number(a.isLanguageChart));
+}
+
+/** → first `limit` songs of a catalog playlist or chart */
+export function getPlaylistSongs(playlistId, limit = 50) {
+  return cached(
+    `playlistSongs:${playlistId}:${limit}`,
+    CATALOG_CACHE_TTL.playlistSongs,
+    async () => {
+      const { songs } = await scrapeCatalogPlaylist(playlistId, limit, 0);
+      return songs.length ? songs : null;
+    },
+    []
+  );
+}
+
+/** → newest songs in a language */
+export function getNewSongs(language, limit = 50) {
+  return cached(
+    `newSongs:${language}:${limit}`,
+    CATALOG_CACHE_TTL.newReleases,
+    async () => {
+      const { results } = await scrapeNewReleases(language, limit, 0, '');
+      const songs = (results ?? []).filter((item) => item?.type === 'song');
+      return songs.length ? songs : null;
+    },
+    []
+  );
+}
+
+/** → the "Top 50" style chart songs for a language */
+export async function getTrendingSongs(language, limit = 50) {
+  const charts = await getLanguageCharts(language);
+  const top = charts.find((chart) => chart.isLanguageChart) ?? charts[0];
+  return top ? getPlaylistSongs(top.id, limit) : [];
+}
