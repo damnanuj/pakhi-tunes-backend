@@ -74,18 +74,26 @@ export function getPlaylistSongs(playlistId, limit = 50) {
   );
 }
 
-/** → newest songs in a language */
-export function getNewSongs(language, limit = 50) {
+/**
+ * → one language's new-releases page (songs + albums, newest first) and its meta.
+ * Shared by Home, See all tabs and mixes, so one fetch serves them all.
+ */
+export function getNewReleasesByLanguage(language) {
   return cached(
-    `newSongs:${language}:${limit}`,
+    `newReleases:${language}`,
     CATALOG_CACHE_TTL.newReleases,
     async () => {
-      const { results } = await scrapeNewReleases(language, limit, 0, '');
-      const songs = (results ?? []).filter((item) => item?.type === 'song');
-      return songs.length ? songs : null;
+      const { results, meta } = await scrapeNewReleases(language, 100, 0, '');
+      return results?.length ? { results, meta } : null;
     },
-    []
+    { results: [], meta: null }
   );
+}
+
+/** → newest songs in a language */
+export async function getNewSongs(language, limit = 50) {
+  const { results } = await getNewReleasesByLanguage(language);
+  return results.filter((item) => item?.type === 'song').slice(0, limit);
 }
 
 /** → upstream radio for a seed song ("sounds like this") */

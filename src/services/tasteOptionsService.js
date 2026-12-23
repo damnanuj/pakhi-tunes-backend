@@ -1,6 +1,7 @@
 import { GENRE_MAP } from '../config/genreConfig.js';
 import { NEW_RELEASE_LANGUAGE_SLUGS } from '../scrapers/newReleasesScraper.js';
 import { CATALOG_CACHE_TTL, getOrSet } from '../utils/catalogCache.js';
+import { blendLists } from '../utils/languageBlend.js';
 import {
   getArtistPage,
   getLanguageCharts,
@@ -115,11 +116,11 @@ export async function getLanguageArtists(language) {
   }
 }
 
-/** → artists for the chosen languages, first language leading */
+/** → artists for the chosen languages, first language leading (~60%) */
 export async function listTasteArtists(languages, { limit = 30, offset = 0 } = {}) {
   const langs = languages.length ? languages : [DEFAULT_LANGUAGE];
   const lists = await Promise.all(langs.map((lang) => getLanguageArtists(lang)));
-  const all = interleave(lists);
+  const all = blendLists(lists);
   return { results: all.slice(offset, offset + limit), total: all.length };
 }
 
