@@ -1,5 +1,6 @@
 import Mix from '../models/Mix.js';
 import { getIstDayKey } from '../utils/istDayKey.js';
+import { LEAD_LANGUAGE_SHARE } from '../utils/languageBlend.js';
 import { getNewSongs } from './catalogSourcesService.js';
 import {
   buildPool,
@@ -23,7 +24,6 @@ const MIN_MIX_SIZE = 10;
 const MIN_OWN_ARTISTS = 4;
 const MAX_PER_ARTIST = 3;
 const MAX_PER_ALBUM = 2;
-const LEAD_LANGUAGE_SHARE = 0.7;
 
 // → no seed song here, so taste and popularity carry the score
 const MIX_WEIGHTS = { seed: 0, taste: 0.55, popularity: 0.25, freshness: 0.2 };
@@ -75,7 +75,7 @@ async function gatherMixCandidates({ key, profile, languages }) {
 
 /**
  * → each bucket gives its share (best first), then the best of the rest fills gaps.
- * Language quotas keep a blend (lead language ~70%); the last pass relaxes the caps
+ * Language quotas keep a blend (lead language ~60%); the last pass relaxes the caps
  * so a small catalog still gives a full mix.
  */
 function pickMixSongs(ranked, languages) {

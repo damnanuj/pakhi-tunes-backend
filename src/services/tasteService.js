@@ -1,5 +1,6 @@
 import ListeningDaily from '../models/ListeningDaily.js';
 import TasteProfile from '../models/TasteProfile.js';
+import { NEW_RELEASE_LANGUAGE_SLUGS } from '../scrapers/newReleasesScraper.js';
 import { getIstDayKey } from '../utils/istDayKey.js';
 import { normalizeDeviceId } from './guestService.js';
 
@@ -16,6 +17,12 @@ const COMPLETE_RATIO = 0.7;
 const REPEAT_PLAYS = 3;
 const REPEAT_WINDOW_DAYS = 7;
 const MAX_SONG_ARTISTS = 4;
+
+const DEFAULT_LANGUAGE = 'hindi';
+const MAX_HOME_LANGUAGES = 3;
+// → ~10 full listens before listening alone moves Home
+const MIN_LEARNED_LANGUAGE_SCORE = 5;
+const LEARNED_LANGUAGE_FLOOR = 0.2;
 
 export const WEIGHTS = {
   pick: 5,
@@ -348,9 +355,38 @@ export async function saveTastePicks(key, picks, { status, playlistArtists } = {
   return getTasteProfile(key);
 }
 
-/** → what the app needs to show: picks + learned top lists */
+/**
+ * Languages that drive Home, in order (first one leads).
+ * → DNA picks · else clear listening · else Hindi (isDefault → today's Home)
+ * A skipped setup that kept the untouched ['hindi'] draft is not a pick.
+ */
+export function homeLanguages(profile) {
+  const picks = profile?.picks ?? {};
+  const picked = picks.languages ?? [];
+  const untouchedSkip =
+    !picks.completedAt && picked.length === 1 && picked[0] === DEFAULT_LANGUAGE;
+  if (picked.length && !untouchedSkip) {
+    return { languages: picked.slice(0, MAX_HOME_LANGUAGES), isDefault: false };
+  }
+
+  const known = new Set(NEW_RELEASE_LANGUAGE_SLUGS);
+  const learned = topEntries(profile, 'languages', 10).filter((l) => known.has(l.id));
+  const topScore = learned[0]?.score ?? 0;
+  if (topScore >= MIN_LEARNED_LANGUAGE_SCORE) {
+    const languages = learned
+      .filter((l) => l.score >= topScore * LEARNED_LANGUAGE_FLOOR)
+      .slice(0, MAX_HOME_LANGUAGES)
+      .map((l) => l.id);
+    return { languages, isDefault: false };
+  }
+
+  return { languages: [DEFAULT_LANGUAGE], isDefault: true };
+}
+
+/** → what the app needs to show: picks + learned top lists + Home languages */
 export function toTasteSummary(profile) {
   const picks = profile?.picks ?? {};
+  const home = homeLanguages(profile);
   return {
     picks: {
       languages: picks.languages ?? [],
@@ -367,6 +403,8 @@ export function toTasteSummary(profile) {
       artists: topEntries(profile, 'artists', 10),
       genres: topEntries(profile, 'genres', 5),
     },
+    homeLanguages: home.languages,
+    isDefaultLanguages: home.isDefault,
   };
 }
 

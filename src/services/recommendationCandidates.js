@@ -5,12 +5,13 @@ import { getIstDayKey } from '../utils/istDayKey.js';
 import {
   getArtistPage,
   getArtistTopSongs,
+  getNewSongs,
   getPlaylistSongs,
   getRadioSongs,
   getSongsByIds,
   getTrendingSongs,
 } from './catalogSourcesService.js';
-import { topEntries } from './tasteService.js';
+import { homeLanguages, topEntries } from './tasteService.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SOURCE_TIMEOUT_MS = 4000;
@@ -44,14 +45,14 @@ export function sample(list, n) {
 export const primaryArtistIds = (song) =>
   (song?.artists?.primary ?? []).map((a) => String(a.id)).filter(Boolean);
 
-/** → listener languages in order: setup picks, then learned, else Hindi */
+/** → listener languages in order: Home languages (DNA first), then learned, else Hindi */
 export function listenerLanguages(profile) {
-  const picked = profile?.picks?.languages ?? [];
+  const home = homeLanguages(profile);
   // → a language heard once or twice is not a taste yet
   const top = topEntries(profile, 'languages', 4);
   const floor = (top[0]?.score ?? 0) * 0.2;
   const learned = top.filter((l) => l.score >= floor).map((l) => l.id);
-  const all = [...new Set([...picked, ...learned])];
+  const all = [...new Set([...(home.isDefault ? [] : home.languages), ...learned])];
   return all.length ? all : [DEFAULT_LANGUAGE];
 }
 
@@ -152,6 +153,9 @@ export async function gatherUpNextCandidates({ key, profile, seed, languages }) 
     similar: seedArtist ? similarArtistSongs(seedArtist) : [],
     tasteArtist: tasteArtistSongs(profile, seedArtists),
     trending: trendingSongs(languages),
+    // → fresh songs in the listener's first language, so a seed in another language
+    //   still leaves enough of their own language to fill the list
+    newRelease: getNewSongs(languages[0], 40).then((songs) => sample(songs, 10)),
     genre: moodSongs(profile),
     pickedPlaylist: pickedPlaylistSongs(profile),
     loved: lovedSongs(key),

@@ -1,3 +1,4 @@
+import { LEAD_LANGUAGE_SHARE } from '../utils/languageBlend.js';
 import { getSongMeta } from './catalogSourcesService.js';
 import {
   gatherUpNextCandidates,
@@ -12,6 +13,8 @@ const RECENT_PENALTY = 0.5;
 const DISLIKED_ARTIST_PENALTY = 0.3;
 const OFF_LANGUAGE_PENALTY = 0.2;
 const JITTER = 0.06;
+// → share left for the seed's language when it is not one of the listener's
+const SEED_LANGUAGE_SHARE = 0.25;
 
 const MAX_IN_A_ROW = 2;
 const MAX_PER_ARTIST = 3;
@@ -98,7 +101,7 @@ export function rankPool(pool, { score, recent = new Set(), skips = new Set(), e
  * Language shares → first language leads.
  * ['hindi'] → hindi 1 · ['hindi','punjabi','english'] → 0.6 / 0.2 / 0.2
  */
-export function languageShares(languages, leadShare = 0.6) {
+export function languageShares(languages, leadShare = LEAD_LANGUAGE_SHARE) {
   const [lead, ...rest] = languages;
   if (!lead) return new Map();
   if (!rest.length) return new Map([[lead, 1]]);
@@ -159,15 +162,28 @@ export function arrangeWithVariety(ranked, { limit, shares = new Map() }) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Listener's languages lead. A seed in another language keeps ~25%,
+ * so an English listener who plays a Hindi song gets mostly English, some Hindi.
+ */
+function upNextLanguageShares(languages, seedLanguage) {
+  if (!seedLanguage || languages.includes(seedLanguage)) {
+    return { upNextLanguages: languages, shares: languageShares(languages) };
+  }
+  const own = [...languageShares(languages)].map(([lang, share]) => [lang, share * (1 - SEED_LANGUAGE_SHARE)]);
+  return {
+    upNextLanguages: [...languages, seedLanguage],
+    shares: new Map([...own, [seedLanguage, SEED_LANGUAGE_SHARE]]),
+  };
+}
+
+/**
  * Songs to play after `seedSongId`, for this listener.
  * `exclude` = ids already in the queue, so a refill never repeats them.
  */
 export async function getUpNext({ key, seedSongId, exclude = [], limit = 20 }) {
   const [profile, seed] = await Promise.all([getTasteProfile(key), getSongMeta(seedSongId)]);
   const languages = listenerLanguages(profile);
-
-  // → the seed's language joins the mix: a Punjabi search should keep some Punjabi
-  const upNextLanguages = seed?.language ? [...new Set([seed.language, ...languages])] : languages;
+  const { upNextLanguages, shares } = upNextLanguageShares(languages, seed?.language);
 
   const [pool, recent] = await Promise.all([
     gatherUpNextCandidates({ key, profile, seed, languages }),
@@ -181,8 +197,5 @@ export async function getUpNext({ key, seedSongId, exclude = [], limit = 20 }) {
     exclude: new Set([seedSongId, ...exclude]),
   });
 
-  return arrangeWithVariety(ranked, {
-    limit,
-    shares: languageShares(upNextLanguages, upNextLanguages.length > 1 ? 0.5 : 1),
-  });
+  return arrangeWithVariety(ranked, { limit, shares });
 }
