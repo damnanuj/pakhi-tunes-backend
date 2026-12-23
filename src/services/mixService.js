@@ -3,6 +3,7 @@ import { getIstDayKey } from '../utils/istDayKey.js';
 import { getNewSongs, getRadioSongs, getSongsByIds } from './catalogSourcesService.js';
 import {
   buildPool,
+  latestPlayOutside,
   listenerLanguages,
   lovedSongs,
   primaryArtistIds,
@@ -226,12 +227,20 @@ export async function buildListenerMixes(key, plays = null) {
   );
 }
 
-/** → stale when it's a new day, or new listening came in and the build is 15+ min old */
-function isStale(doc, plays) {
+/**
+ * → stale when it's a new day, or new listening came in and the build is 15+ min old.
+ * Songs from the mixes themselves are not new listening: playing a mix must
+ * never swap it for a new one while it is still in the queue.
+ */
+async function isStale(key, doc, plays) {
   if (doc.dayKey !== getIstDayKey()) return true;
   const age = Date.now() - new Date(doc.builtAt).getTime();
-  const newListening = plays.lastPlayAt && (!doc.lastPlayAt || plays.lastPlayAt > doc.lastPlayAt);
-  return Boolean(newListening) && age >= REBUILD_GAP_MS;
+  const anyNewPlay = plays.lastPlayAt && (!doc.lastPlayAt || plays.lastPlayAt > doc.lastPlayAt);
+  if (!anyNewPlay || age < REBUILD_GAP_MS) return false;
+
+  const mixSongIds = (doc.mixes ?? []).flatMap((mix) => (mix.songs ?? []).map((song) => song.id));
+  const outsideAt = await latestPlayOutside(key, mixSongIds);
+  return Boolean(outsideAt && (!doc.lastPlayAt || outsideAt > doc.lastPlayAt));
 }
 
 function toMixesResponse(doc) {
@@ -263,7 +272,7 @@ export async function getMixes(key) {
   if (!plays.songIds.length) return LOCKED;
 
   const doc = await Mix.findOne(ownerOf(key)).lean();
-  if (doc && !isStale(doc, plays)) return toMixesResponse(doc);
+  if (doc && !(await isStale(key, doc, plays))) return toMixesResponse(doc);
 
   const built = await buildListenerMixes(key, plays).catch(() => null);
   const result = built ?? doc;

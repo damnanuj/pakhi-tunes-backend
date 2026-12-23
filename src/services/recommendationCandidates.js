@@ -96,6 +96,25 @@ export async function recentPlays(key, limit = 5) {
   return { songIds, lastPlayAt: rows[0]?.lastPlayedAt ?? null };
 }
 
+/**
+ * → when the listener last played (30s+, last 14 days) a song NOT in `excludeIds`.
+ * Mixes use it so playing a mix never counts as new listening for that mix.
+ */
+export async function latestPlayOutside(key, excludeIds) {
+  if (!key) return null;
+  const row = await ListeningDaily.findOne({
+    listenerType: key.listenerType,
+    listenerId: key.listenerId,
+    dayKey: { $gte: getIstDayKey(new Date(Date.now() - 13 * DAY_MS)) },
+    songId: { $nin: [LEGACY_GUEST_SONG_ID, ...excludeIds] },
+    listenedMs: { $gte: MIN_LISTEN_MS },
+  })
+    .sort({ lastPlayedAt: -1 })
+    .select({ lastPlayedAt: 1 })
+    .lean();
+  return row?.lastPlayedAt ?? null;
+}
+
 // → a "real" listen: 90s+, and most of the song
 const STRONG_LISTEN_MS = 90 * 1000;
 const STRONG_LISTEN_SHARE = 0.6;
