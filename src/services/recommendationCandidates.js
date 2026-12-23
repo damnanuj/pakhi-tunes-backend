@@ -96,6 +96,36 @@ export async function recentPlays(key, limit = 5) {
   return { songIds, lastPlayAt: rows[0]?.lastPlayedAt ?? null };
 }
 
+// → a "real" listen: 90s+, and most of the song
+const STRONG_LISTEN_MS = 90 * 1000;
+const STRONG_LISTEN_SHARE = 0.6;
+
+/**
+ * → the song to build "Because you listened to" around:
+ * the latest song really listened to (last 14 days), else the latest 30s+ play.
+ * { songId, title, artist, artworkUrl } or null when nothing was played yet.
+ */
+export async function pickSeedPlay(key) {
+  if (!key) return null;
+  const rows = await ListeningDaily.find({
+    listenerType: key.listenerType,
+    listenerId: key.listenerId,
+    dayKey: { $gte: getIstDayKey(new Date(Date.now() - 13 * DAY_MS)) },
+    songId: { $ne: LEGACY_GUEST_SONG_ID },
+    listenedMs: { $gte: MIN_LISTEN_MS },
+  })
+    .sort({ lastPlayedAt: -1 })
+    .limit(30)
+    .select({ songId: 1, title: 1, artist: 1, artworkUrl: 1, durationSec: 1, listenedMs: 1 })
+    .lean();
+
+  const isStrong = (row) =>
+    row.listenedMs >= Math.max(STRONG_LISTEN_MS, (row.durationSec ?? 0) * 1000 * STRONG_LISTEN_SHARE);
+  const row = rows.find(isStrong) ?? rows[0];
+  if (!row) return null;
+  return { songId: row.songId, title: row.title, artist: row.artist, artworkUrl: row.artworkUrl };
+}
+
 // ---------------------------------------------------------------------------
 // Sources → each returns songs, tagged later with its source name
 // ---------------------------------------------------------------------------

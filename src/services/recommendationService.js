@@ -163,8 +163,9 @@ export function languageShares(languages, leadShare = LEAD_LANGUAGE_SHARE) {
  * at most 25% that only the source radio suggested.
  * Songs that break a soft rule wait in a second pass, so the list still fills up.
  */
-export function arrangeWithVariety(ranked, { limit, shares = new Map() }) {
+export function arrangeWithVariety(ranked, { limit, shares = new Map(), keepSources = false }) {
   const picked = [];
+  const pickedItems = [];
   const artistCount = new Map();
   const albumCount = new Map();
   const languageCount = new Map();
@@ -190,9 +191,11 @@ export function arrangeWithVariety(ranked, { limit, shares = new Map() }) {
     return true;
   };
 
-  const add = ({ song, sources }) => {
+  const add = (item) => {
+    const { song, sources } = item;
     if (isRadioOnly(sources)) radioOnly += 1;
     picked.push(song);
+    pickedItems.push(item);
     for (const id of primaryArtistIds(song)) artistCount.set(id, (artistCount.get(id) ?? 0) + 1);
     if (song.album?.id) albumCount.set(song.album.id, (albumCount.get(song.album.id) ?? 0) + 1);
     languageCount.set(song.language, (languageCount.get(song.language) ?? 0) + 1);
@@ -208,7 +211,8 @@ export function arrangeWithVariety(ranked, { limit, shares = new Map() }) {
     }
     waiting = next;
   }
-  return picked;
+  // → keepSources: { song, sources } items, so callers can say why a song was picked
+  return keepSources ? pickedItems : picked;
 }
 
 // ---------------------------------------------------------------------------
@@ -238,11 +242,34 @@ const baseTitle = (name) =>
     .split(/\s[-|]\s/)[0]
     .trim();
 
+// → the first source that explains a pick, in this order, becomes its short reason
+const REASONS = [
+  [['album'], 'Same album'],
+  [['seedArtist'], 'Same artist'],
+  [['coListened'], 'Fans also play'],
+  [['similar', 'neighbour'], 'Similar artist'],
+  [['artistPlaylist'], 'From their playlists'],
+  [['session'], 'Your recent artists'],
+  [['tasteArtist', 'genre', 'pickedPlaylist', 'loved'], 'Your taste'],
+  [['newRelease'], 'New release'],
+  [['trending'], 'Trending'],
+];
+
+/** → "Fans also play", "Same artist"... why this song sits next to the seed */
+function reasonFor({ song, sources }, seedArtists) {
+  if (!sources.has('album') && primaryArtistIds(song).some((id) => seedArtists.has(id))) {
+    return 'Same artist';
+  }
+  const match = REASONS.find(([names]) => names.some((name) => sources.has(name)));
+  return match?.[1] ?? 'Similar vibe';
+}
+
 /**
  * Songs to play after `seedSongId`, for this listener.
  * `exclude` = ids already in the queue, so a refill never repeats them.
+ * `withReasons` → each song also gets a short `reason` (Home "Because you listened to").
  */
-export async function getUpNext({ key, seedSongId, exclude = [], limit = 20 }) {
+export async function getUpNext({ key, seedSongId, exclude = [], limit = 20, withReasons = false }) {
   const [profile, seed] = await Promise.all([getTasteProfile(key), getSongMeta(seedSongId)]);
   const languages = listenerLanguages(profile);
   const { upNextLanguages, shares } = upNextLanguageShares(languages, seed?.language);
@@ -265,5 +292,11 @@ export async function getUpNext({ key, seedSongId, exclude = [], limit = 20 }) {
     exclude: new Set([seedSongId, ...exclude, ...versions]),
   });
 
-  return arrangeWithVariety(ranked, { limit, shares });
+  if (!withReasons) return arrangeWithVariety(ranked, { limit, shares });
+
+  const seedArtists = new Set(primaryArtistIds(seed));
+  return arrangeWithVariety(ranked, { limit, shares, keepSources: true }).map((item) => ({
+    ...item.song,
+    reason: reasonFor(item, seedArtists),
+  }));
 }

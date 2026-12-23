@@ -1,6 +1,7 @@
 import { success } from '../utils/apiResponse.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { getBecauseYouListened } from '../services/homeRecommendationService.js';
 import { getUpNext } from '../services/recommendationService.js';
 import { listenerKeyFromRequest } from '../services/tasteService.js';
 
@@ -8,6 +9,11 @@ const SONG_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 40;
 const MAX_EXCLUDE = 200;
+const HOME_ROW_LIMIT = 12;
+const MAX_HOME_ROW_LIMIT = 20;
+
+const homeRowLimit = (value) =>
+  Math.min(MAX_HOME_ROW_LIMIT, Math.max(1, parseInt(value, 10) || HOME_ROW_LIMIT));
 
 function parseExclude(input) {
   return String(input ?? '')
@@ -31,4 +37,10 @@ export const getUpNextSongs = asyncHandler(async (req, res) => {
   });
 
   success(res, { seedSongId, results });
+});
+
+// → Home "Because you listened to": songs around the latest real listen
+export const getBecauseYouListenedSongs = asyncHandler(async (req, res) => {
+  const data = await getBecauseYouListened(listenerKeyFromRequest(req), homeRowLimit(req.query.limit));
+  success(res, data);
 });
