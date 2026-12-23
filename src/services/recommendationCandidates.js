@@ -3,6 +3,7 @@ import ListeningDaily, { LEGACY_GUEST_SONG_ID } from '../models/ListeningDaily.j
 import UserSongStats from '../models/UserSongStats.js';
 import { getIstDayKey } from '../utils/istDayKey.js';
 import {
+  getAlbumSongs,
   getArtistPage,
   getArtistTopSongs,
   getNewSongs,
@@ -167,28 +168,137 @@ export function buildPool(namedLists) {
   return pool;
 }
 
-/** → everything that could play after `seed`, for this listener */
+// ---------------------------------------------------------------------------
+// Our own signals around a seed
+// ---------------------------------------------------------------------------
+
+const CO_LISTEN_DAYS = 60;
+const CO_LISTEN_MAX_LISTENERS = 100;
+
+/**
+ * "Listeners who played this also played" → from our own ListeningDaily (30s+ plays).
+ * Returns { songs, counts: Map songId → listeners in common }.
+ */
+async function coListenedSongs(seedId, key, limit = 15) {
+  const since = getIstDayKey(new Date(Date.now() - CO_LISTEN_DAYS * DAY_MS));
+  const listened = { dayKey: { $gte: since }, listenedMs: { $gte: MIN_LISTEN_MS } };
+
+  const fans = await ListeningDaily.find({ songId: seedId, ...listened })
+    .select({ listenerType: 1, listenerId: 1 })
+    .limit(CO_LISTEN_MAX_LISTENERS)
+    .lean();
+  const others = fans.filter(
+    (row) => !(row.listenerType === key?.listenerType && row.listenerId === key?.listenerId)
+  );
+  if (!others.length) return { songs: [], counts: new Map() };
+
+  const rows = await ListeningDaily.aggregate([
+    {
+      $match: {
+        ...listened,
+        songId: { $nin: [seedId, LEGACY_GUEST_SONG_ID] },
+        $or: others.map(({ listenerType, listenerId }) => ({ listenerType, listenerId })),
+      },
+    },
+    { $group: { _id: '$songId', listeners: { $addToSet: '$listenerId' } } },
+    { $project: { together: { $size: '$listeners' } } },
+    { $sort: { together: -1 } },
+    { $limit: limit * 2 },
+  ]);
+
+  const counts = new Map(rows.map((row) => [row._id, row.together]));
+  const songs = await getSongsByIds(rows.slice(0, limit).map((row) => row._id));
+  return { songs, counts };
+}
+
+/**
+ * → songs from the artist's own playlists ("This Is X", "Best of X"): curated "goes well with".
+ * Big charts the artist is merely featured in are skipped, they say little about the seed.
+ */
+async function artistPlaylistSongs(artist, playlists = 2, perPlaylist = 10) {
+  const name = String(artist?.name ?? '').trim().toLowerCase();
+  if (!artist?.id || name.length < 3) return [];
+  const page = await getArtistPage(artist.id);
+  const own = (page?.playlists ?? []).filter((p) => String(p.name ?? '').toLowerCase().includes(name));
+  const picked = sample(own, playlists);
+  const lists = await Promise.all(picked.map((p) => getPlaylistSongs(p.id, 50)));
+  return lists.flatMap((songs) => sample(songs, perPlaylist));
+}
+
+/**
+ * → neighbour artists: the ones the radio keeps returning next to the seed,
+ * then their own top songs (we pick the songs, the radio only hints who is close).
+ */
+async function neighbourArtistSongs(seedId, seedArtists, artists = 3, perArtist = 4) {
+  const radio = await getRadioSongs(seedId);
+  const counts = new Map();
+  for (const id of radio.flatMap(primaryArtistIds)) {
+    if (!seedArtists.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, artists * 2).map(([id]) => id);
+  return songsOfArtists(sample(top, artists), perArtist);
+}
+
+/** → similar artists of the seed's first artists (artist pages) */
+async function seedSimilarSongs(seedArtists) {
+  const lists = await Promise.all(seedArtists.slice(0, 2).map((id) => similarArtistSongs(id, 2, 5)));
+  return lists.flat();
+}
+
+/** → the seed's album mates */
+async function albumSongs(seed, count = 6) {
+  return seed?.album?.id ? sample(await getAlbumSongs(seed.album.id), count) : [];
+}
+
+/** → songs of artists the listener played in the last few plays (session context) */
+async function sessionArtistSongs(key, seedArtists) {
+  const { songIds } = await recentPlays(key, 3);
+  const recent = await getSongsByIds(songIds);
+  const artists = [...new Set(recent.flatMap(primaryArtistIds))].filter((id) => !seedArtists.has(id));
+  return songsOfArtists(artists.slice(0, 2), 5);
+}
+
+/**
+ * → everything that could play after `seed`, for this listener.
+ * Our own sources lead; the source radio is just one small input.
+ * Returns { pool, coCounts }.
+ */
 export async function gatherUpNextCandidates({ key, profile, seed, languages }) {
-  const seedArtist = primaryArtistIds(seed)[0];
-  const seedArtists = new Set(primaryArtistIds(seed));
+  const seedArtists = primaryArtistIds(seed);
+  const seedArtistSet = new Set(seedArtists);
+  const [lead] = seedArtists;
+  const leadArtist = seed?.artists?.primary?.[0];
 
   const sources = {
-    radio: seed ? getRadioSongs(seed.id) : [],
-    seedArtist: seedArtist ? songsOfArtists([seedArtist], 10) : [],
-    similar: seedArtist ? similarArtistSongs(seedArtist) : [],
-    tasteArtist: tasteArtistSongs(profile, seedArtists),
-    trending: trendingSongs(languages),
+    seedArtist: seedArtists.length ? songsOfArtists(seedArtists.slice(0, 2), 6) : [],
+    album: albumSongs(seed),
+    similar: seedArtists.length ? seedSimilarSongs(seedArtists) : [],
+    neighbour: seed ? neighbourArtistSongs(seed.id, seedArtistSet) : [],
+    artistPlaylist: leadArtist ? artistPlaylistSongs(leadArtist) : [],
+    coListened: seed ? coListenedSongs(seed.id, key) : { songs: [] },
+    session: sessionArtistSongs(key, seedArtistSet),
+    tasteArtist: tasteArtistSongs(profile, seedArtistSet),
+    // → a few charts songs only: Up Next is about the seed, not about what's hot
+    trending: trendingSongs(languages, 6),
     // → fresh songs in the listener's first language, so a seed in another language
     //   still leaves enough of their own language to fill the list
     newRelease: getNewSongs(languages[0], 40).then((songs) => sample(songs, 10)),
     genre: moodSongs(profile),
     pickedPlaylist: pickedPlaylistSongs(profile),
     loved: lovedSongs(key),
+    // → the source radio: a handful only, never the whole list
+    radio: seed ? getRadioSongs(seed.id).then((songs) => sample(songs, 10)) : [],
   };
 
   const names = Object.keys(sources);
   const lists = await Promise.all(names.map((name) => withTimeout(sources[name])));
-  return buildPool(names.map((name, i) => [name, lists[i]]));
+  const co = lists[names.indexOf('coListened')] ?? {};
+  lists[names.indexOf('coListened')] = co.songs ?? [];
+
+  return {
+    pool: buildPool(names.map((name, i) => [name, lists[i]])),
+    coCounts: co.counts ?? new Map(),
+  };
 }
 
 export {

@@ -1,3 +1,4 @@
+import { scrapeAlbumSongs } from '../scrapers/albumSongsScraper.js';
 import { fetchArtistPage } from '../scrapers/artistPageScraper.js';
 import { scrapeArtistSongs } from '../scrapers/artistSongsScraper.js';
 import { scrapeCatalogPlaylist } from '../scrapers/catalogPlaylistScraper.js';
@@ -34,6 +35,19 @@ export function getArtistPage(artistId) {
     CATALOG_CACHE_TTL.artistPage,
     () => fetchArtistPage(baseUrl(), artistId),
     null
+  );
+}
+
+/** → songs of one album (the seed's album mates) */
+export function getAlbumSongs(albumId, limit = 30) {
+  return cached(
+    `albumSongs:${albumId}:${limit}`,
+    CATALOG_CACHE_TTL.artistPage,
+    async () => {
+      const { songs } = await scrapeAlbumSongs(albumId, limit, 0);
+      return songs.length ? songs : null;
+    },
+    []
   );
 }
 

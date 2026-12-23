@@ -8,11 +8,15 @@ import {
 } from './recommendationCandidates.js';
 import { getTasteProfile, recentSkipIds } from './tasteService.js';
 
-const UP_NEXT_WEIGHTS = { seed: 0.35, taste: 0.35, popularity: 0.15, freshness: 0.15 };
+// → closeness to the seed leads; popularity only breaks ties (else trending wins every list)
+const UP_NEXT_WEIGHTS = { seed: 0.5, taste: 0.3, popularity: 0.1, freshness: 0.1 };
 const RECENT_PENALTY = 0.5;
 const DISLIKED_ARTIST_PENALTY = 0.3;
 const OFF_LANGUAGE_PENALTY = 0.2;
-const JITTER = 0.06;
+// → randomness of the pick: higher = more varied lists, lower = always the top scores
+const TEMPERATURE = 0.035;
+// → at most this share of Up Next may come only from the source radio
+const MAX_RADIO_ONLY_SHARE = 0.25;
 // → share left for the seed's language when it is not one of the listener's
 const SEED_LANGUAGE_SHARE = 0.25;
 
@@ -22,6 +26,10 @@ const MAX_PER_ALBUM = 3;
 const THIS_YEAR = new Date().getFullYear();
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+// → how strongly a source ties a song to the seed's artist (same artist = 1)
+const ARTIST_LINK = { seedArtist: 1, album: 1, similar: 0.7, artistPlaylist: 0.6, neighbour: 0.6, session: 0.3 };
+const isRadioOnly = (sources) => sources?.size === 1 && sources.has('radio');
 
 // ---------------------------------------------------------------------------
 // Scoring
@@ -42,16 +50,55 @@ const freshness = (song) => {
   return year ? clamp((year - 1990) / (THIS_YEAR - 1990), 0, 1) : 0.5;
 };
 
+// → same era as the seed: same year 1, 10+ years apart 0
+const eraMatch = (song, seed) => {
+  const a = Number(song.year);
+  const b = Number(seed?.year);
+  return a && b ? clamp(1 - Math.abs(a - b) / 10, 0, 1) : 0.5;
+};
+
+/**
+ * How close a song is to the seed, from our own signals (0..1):
+ * artist link · language · era · listeners in common · sources agreeing.
+ * The source radio only adds a little.
+ */
+function seedSimilarity(song, sources, { seed, seedArtists, coCounts, maxCo }) {
+  const artists = primaryArtistIds(song);
+  const artistLink = artists.some((id) => seedArtists.has(id))
+    ? 1
+    : Math.max(0, ...[...sources].map((name) => ARTIST_LINK[name] ?? 0));
+  const coListen = maxCo ? (coCounts.get(song.id) ?? 0) / maxCo : 0;
+  const ownSources = [...sources].filter((name) => name !== 'radio').length;
+  const agreement = clamp((ownSources - 1) / 2, 0, 1);
+
+  return (
+    0.3 * artistLink +
+    0.2 * (song.language === seed.language ? 1 : 0) +
+    0.15 * eraMatch(song, seed) +
+    0.15 * coListen +
+    0.1 * agreement +
+    0.1 * (sources.has('radio') ? 1 : 0)
+  );
+}
+
 /**
  * Builds a scorer for one listener (and an optional seed song).
+ * `coCounts` = songId → listeners who also played the seed (our own data).
  * Returns (song, sources) → number, higher = play sooner.
  */
-export function createScorer({ profile, seed = null, languages = [], weights = UP_NEXT_WEIGHTS }) {
+export function createScorer({
+  profile,
+  seed = null,
+  languages = [],
+  weights = UP_NEXT_WEIGHTS,
+  coCounts = new Map(),
+}) {
   const artistAffinity = affinityMap(profile, 'artists');
   const languageAffinity = affinityMap(profile, 'languages');
   const seedArtists = new Set(primaryArtistIds(seed));
   const seedLanguage = seed?.language ?? null;
   const wanted = new Set(languages);
+  const seedContext = { seed, seedArtists, coCounts, maxCo: Math.max(0, ...coCounts.values()) };
 
   return (song, sources) => {
     const artists = primaryArtistIds(song);
@@ -60,11 +107,7 @@ export function createScorer({ profile, seed = null, languages = [], weights = U
     const fromPicks = sources.has('genre') || sources.has('pickedPlaylist') || sources.has('loved');
     const taste = 0.6 * artistScore + 0.3 * languageScore + 0.1 * (fromPicks ? 1 : 0);
 
-    const seedMatch = seed
-      ? 0.5 * (sources.has('radio') ? 1 : 0) +
-        0.3 * (song.language === seedLanguage ? 1 : 0) +
-        0.2 * (sources.has('similar') || artists.some((id) => seedArtists.has(id)) ? 1 : 0)
-      : 0;
+    const seedMatch = seed ? seedSimilarity(song, sources, seedContext) : 0;
 
     let score =
       weights.seed * seedMatch +
@@ -80,15 +123,21 @@ export function createScorer({ profile, seed = null, languages = [], weights = U
   };
 }
 
-/** → pool entries scored, filtered and sorted best first (with a little jitter) */
+// → Gumbel noise: adding it to score/T and sorting = drawing songs in proportion to exp(score/T)
+const gumbel = () => -Math.log(-Math.log(Math.random() || Number.MIN_VALUE));
+
+/**
+ * → pool entries scored, filtered and ordered best first.
+ * Not a plain sort: a weighted draw, so good songs stay likely but every call
+ * (and every listener) gets a different list.
+ */
 export function rankPool(pool, { score, recent = new Set(), skips = new Set(), exclude = new Set() }) {
   const ranked = [];
   for (const { song, sources } of pool.values()) {
     if (exclude.has(song.id) || skips.has(song.id)) continue;
     let value = score(song, sources);
     if (recent.has(song.id)) value -= RECENT_PENALTY;
-    // → light shuffle so the same song never gives the same list twice
-    ranked.push({ song, sources, score: value + Math.random() * JITTER });
+    ranked.push({ song, sources, score: value + TEMPERATURE * gumbel() });
   }
   return ranked.sort((a, b) => b.score - a.score);
 }
@@ -110,7 +159,8 @@ export function languageShares(languages, leadShare = LEAD_LANGUAGE_SHARE) {
 
 /**
  * Greedy pick from the ranked list with variety rules:
- * no 3 in a row by one artist, max 3 per artist and per album, language quotas.
+ * no 3 in a row by one artist, max 3 per artist and per album, language quotas,
+ * at most 25% that only the source radio suggested.
  * Songs that break a soft rule wait in a second pass, so the list still fills up.
  */
 export function arrangeWithVariety(ranked, { limit, shares = new Map() }) {
@@ -118,15 +168,18 @@ export function arrangeWithVariety(ranked, { limit, shares = new Map() }) {
   const artistCount = new Map();
   const albumCount = new Map();
   const languageCount = new Map();
+  const radioOnlyCap = Math.ceil(limit * MAX_RADIO_ONLY_SHARE);
+  let radioOnly = 0;
 
   const inARow = (artists) => {
     const last = picked.slice(-MAX_IN_A_ROW);
     return last.length === MAX_IN_A_ROW && artists.some((id) => last.every((p) => primaryArtistIds(p).includes(id)));
   };
 
-  const fits = (song, { strict }) => {
+  const fits = ({ song, sources }, { strict }) => {
     const artists = primaryArtistIds(song);
     if (inARow(artists)) return false;
+    if (strict && isRadioOnly(sources) && radioOnly >= radioOnlyCap) return false;
     const artistCap = strict ? MAX_PER_ARTIST : MAX_PER_ARTIST + 1;
     if (artists.some((id) => (artistCount.get(id) ?? 0) >= artistCap)) return false;
     if (song.album?.id && (albumCount.get(song.album.id) ?? 0) >= MAX_PER_ALBUM) return false;
@@ -137,20 +190,21 @@ export function arrangeWithVariety(ranked, { limit, shares = new Map() }) {
     return true;
   };
 
-  const add = (song) => {
+  const add = ({ song, sources }) => {
+    if (isRadioOnly(sources)) radioOnly += 1;
     picked.push(song);
     for (const id of primaryArtistIds(song)) artistCount.set(id, (artistCount.get(id) ?? 0) + 1);
     if (song.album?.id) albumCount.set(song.album.id, (albumCount.get(song.album.id) ?? 0) + 1);
     languageCount.set(song.language, (languageCount.get(song.language) ?? 0) + 1);
   };
 
-  let waiting = ranked.map((item) => item.song);
+  let waiting = ranked;
   for (const strict of [true, false]) {
     const next = [];
-    for (const song of waiting) {
+    for (const item of waiting) {
       if (picked.length >= limit) break;
-      if (fits(song, { strict })) add(song);
-      else next.push(song);
+      if (fits(item, { strict })) add(item);
+      else next.push(item);
     }
     waiting = next;
   }
@@ -176,6 +230,14 @@ function upNextLanguageShares(languages, seedLanguage) {
   };
 }
 
+// → "Zeher (Acoustic Version)", "Zeher - Lofi" → same song as the seed for Up Next
+const baseTitle = (name) =>
+  String(name ?? '')
+    .toLowerCase()
+    .replace(/\(.*?\)|\[.*?\]/g, '')
+    .split(/\s[-|]\s/)[0]
+    .trim();
+
 /**
  * Songs to play after `seedSongId`, for this listener.
  * `exclude` = ids already in the queue, so a refill never repeats them.
@@ -185,16 +247,22 @@ export async function getUpNext({ key, seedSongId, exclude = [], limit = 20 }) {
   const languages = listenerLanguages(profile);
   const { upNextLanguages, shares } = upNextLanguageShares(languages, seed?.language);
 
-  const [pool, recent] = await Promise.all([
+  const [{ pool, coCounts }, recent] = await Promise.all([
     gatherUpNextCandidates({ key, profile, seed, languages }),
     recentlyPlayedIds(key),
   ]);
 
+  // → other versions of the seed song never play right after it
+  const seedTitle = baseTitle(seed?.name);
+  const versions = [...pool.values()]
+    .filter(({ song }) => seedTitle && baseTitle(song.name) === seedTitle)
+    .map(({ song }) => song.id);
+
   const ranked = rankPool(pool, {
-    score: createScorer({ profile, seed, languages: upNextLanguages }),
+    score: createScorer({ profile, seed, languages: upNextLanguages, coCounts }),
     recent,
     skips: recentSkipIds(profile),
-    exclude: new Set([seedSongId, ...exclude]),
+    exclude: new Set([seedSongId, ...exclude, ...versions]),
   });
 
   return arrangeWithVariety(ranked, { limit, shares });
