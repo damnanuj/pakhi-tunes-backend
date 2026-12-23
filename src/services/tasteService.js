@@ -238,17 +238,22 @@ export async function applyListenSignal(key, signal) {
   await writeScores(key, scores.build());
 }
 
-export async function applyLike(key, body) {
+/** → one song body or an array (bulk favourite sync) in a single write */
+export async function applyLike(key, bodies) {
+  if (!key) return;
   const scores = createScoreUpdate();
-  addSongScores(scores, normalizeTasteSong(body), {
-    artist: WEIGHTS.like,
-    language: WEIGHTS.like / 2,
-    album: WEIGHTS.like / 2,
-  });
+  for (const body of [].concat(bodies)) {
+    addSongScores(scores, normalizeTasteSong(body), {
+      artist: WEIGHTS.like,
+      language: WEIGHTS.like / 2,
+      album: WEIGHTS.like / 2,
+    });
+  }
   await writeScores(key, scores.build());
 }
 
 export async function applyPlaylistAdd(key, body) {
+  if (!key) return;
   const scores = createScoreUpdate();
   addSongScores(scores, normalizeTasteSong(body), {
     artist: WEIGHTS.playlistAdd,

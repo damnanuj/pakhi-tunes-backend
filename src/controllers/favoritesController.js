@@ -2,6 +2,7 @@ import Favorite from '../models/Favorite.js';
 import { success, successPaginated } from '../utils/apiResponse.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { applyLike, applySafely, listenerKeyFrom } from '../services/tasteService.js';
 
 const DEFAULT_LIMIT = 20;
 const DEFAULT_OFFSET = 0;
@@ -81,6 +82,9 @@ export const bulkAddFavorites = asyncHandler(async (req, res) => {
       toCreate.map((payload) => ({ userId, ...payload })),
       { ordered: false }
     );
+    const newIds = new Set(toCreate.map((payload) => payload.songId));
+    const likedSongs = songs.filter((song) => newIds.has(String(song?.songId ?? '').trim()));
+    await applySafely(() => applyLike(listenerKeyFrom({ userId }), likedSongs));
   }
 
   const favorites = [...existing, ...created].map((favorite) =>
@@ -112,6 +116,7 @@ export const addFavorite = asyncHandler(async (req, res) => {
     userId: req.user.id,
     ...payload,
   });
+  await applySafely(() => applyLike(listenerKeyFrom({ userId: req.user.id }), req.body));
 
   success(res, { favorite: favorite.toSafeObject(), isFavorited: true }, 201);
 });
