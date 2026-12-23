@@ -1,5 +1,9 @@
 import { Router } from 'express';
-import { getBecauseYouListenedSongs, getUpNextSongs } from '../controllers/recommendationController.js';
+import {
+  getBecauseYouListenedSongs,
+  getNewFromArtistsReleases,
+  getUpNextSongs,
+} from '../controllers/recommendationController.js';
 import { optionalAuth } from '../middlewares/auth.js';
 import { ensureDbConnection } from '../middlewares/ensureDbConnection.js';
 
@@ -11,5 +15,7 @@ router.use(ensureDbConnection);
 router.get('/up-next', optionalAuth, getUpNextSongs);
 // → Home row: songs around the latest real listen (no Daily Mix songs)
 router.get('/because-you-listened', optionalAuth, getBecauseYouListenedSongs);
+// → Home row: the last 60 days of releases by the listener's artists
+router.get('/new-from-artists', optionalAuth, getNewFromArtistsReleases);
 
 export default router;

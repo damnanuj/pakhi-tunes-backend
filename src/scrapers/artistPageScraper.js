@@ -60,6 +60,7 @@ function uniqueById(items) {
 /**
  * Everything the taste setup and the recommender need from one artist:
  * top albums, latest releases, playlists built around them and similar artists.
+ * The new-from-your-artists row reads `latestReleases`.
  */
 export async function fetchArtistPage(baseUrl, artistId) {
   const id = String(artistId ?? '').trim();
@@ -88,9 +89,37 @@ export async function fetchArtistPage(baseUrl, artistId) {
       language: data.dominantLanguage || null,
     },
     albums: uniqueById([...asArray(data.topAlbums), ...asArray(data.latest_release)].map(formatAlbum)),
+    // → newest first: latest releases, then singles (both only carry a year)
+    latestReleases: uniqueById([...asArray(data.latest_release), ...asArray(data.singles)].map(formatAlbum)),
     playlists: uniqueById(
       [...asArray(data.dedicated_artist_playlist), ...asArray(data.featured_artist_playlist)].map(formatPlaylist)
     ),
     similarArtists: uniqueById(asArray(data.similarArtists).map(formatArtistRef)),
   };
+}
+
+/**
+ * → ids of an artist's newest songs (upstream sorted by release, newest first).
+ * Details (release date, artists) come from a song lookup by id.
+ */
+export async function fetchArtistLatestSongIds(baseUrl, artistId, count = 10) {
+  const id = String(artistId ?? '').trim();
+  if (!baseUrl || !/^\d+$/.test(id)) return [];
+
+  const url = buildCatalogApiUrl(baseUrl, 'artist.getArtistPageDetails', {
+    artistId: id,
+    n_song: count,
+    n_album: 0,
+    page: 0,
+    category: 'latest',
+    sort_order: 'desc',
+  });
+
+  const { data } = await axios.get(url, {
+    headers: { 'User-Agent': CATALOG_UA },
+    timeout: 15000,
+  });
+  return asArray(data?.topSongs?.songs ?? data?.topSongs)
+    .map((song) => (song?.id ? String(song.id) : null))
+    .filter(Boolean);
 }

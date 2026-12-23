@@ -1,5 +1,5 @@
 import { scrapeAlbumSongs } from '../scrapers/albumSongsScraper.js';
-import { fetchArtistPage } from '../scrapers/artistPageScraper.js';
+import { fetchArtistLatestSongIds, fetchArtistPage } from '../scrapers/artistPageScraper.js';
 import { scrapeArtistSongs } from '../scrapers/artistSongsScraper.js';
 import { scrapeCatalogPlaylist } from '../scrapers/catalogPlaylistScraper.js';
 import { fetchLanguageCharts } from '../scrapers/chartsScraper.js';
@@ -28,13 +28,29 @@ async function cached(key, ttl, fetcher, empty) {
   }
 }
 
-/** → { artist, albums, playlists, similarArtists } or null */
+/** → { artist, albums, latestReleases, playlists, similarArtists } or null */
 export function getArtistPage(artistId) {
   return cached(
-    `artistPage:${artistId}`,
+    // → v2 key: pages cached before `latestReleases` existed are fetched once more
+    `artistPage2:${artistId}`,
     CATALOG_CACHE_TTL.artistPage,
     () => fetchArtistPage(baseUrl(), artistId),
     null
+  );
+}
+
+/** → an artist's newest songs, full details (release date, artists), newest first */
+export function getArtistLatestSongs(artistId, count = 10) {
+  return cached(
+    `artistLatest:${artistId}:${count}`,
+    CATALOG_CACHE_TTL.artistLatest,
+    async () => {
+      const ids = await fetchArtistLatestSongIds(baseUrl(), artistId, count);
+      if (!ids.length) return null;
+      const songs = await fetchSongsByIds(baseUrl(), ids);
+      return songs.length ? songs : null;
+    },
+    []
   );
 }
 

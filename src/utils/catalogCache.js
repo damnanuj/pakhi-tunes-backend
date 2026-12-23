@@ -11,6 +11,7 @@ export const CATALOG_CACHE_TTL = {
   lyricsMissing: 24 * ONE_HOUR_MS,
   languageArtists: TWO_DAYS_MS,
   artistPage: TWO_DAYS_MS,
+  artistLatest: 12 * ONE_HOUR_MS,
   charts: 24 * ONE_HOUR_MS,
   playlistSongs: 6 * ONE_HOUR_MS,
   radio: 30 * 60 * 1000,

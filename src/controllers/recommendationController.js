@@ -1,7 +1,7 @@
 import { success } from '../utils/apiResponse.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { getBecauseYouListened } from '../services/homeRecommendationService.js';
+import { getBecauseYouListened, getNewFromArtists } from '../services/homeRecommendationService.js';
 import { getUpNext } from '../services/recommendationService.js';
 import { listenerKeyFromRequest } from '../services/tasteService.js';
 
@@ -42,5 +42,11 @@ export const getUpNextSongs = asyncHandler(async (req, res) => {
 // → Home "Because you listened to": songs around the latest real listen
 export const getBecauseYouListenedSongs = asyncHandler(async (req, res) => {
   const data = await getBecauseYouListened(listenerKeyFromRequest(req), homeRowLimit(req.query.limit));
+  success(res, data);
+});
+
+// → Home "New from your artists": the last 60 days of releases by the listener's artists
+export const getNewFromArtistsReleases = asyncHandler(async (req, res) => {
+  const data = await getNewFromArtists(listenerKeyFromRequest(req), homeRowLimit(req.query.limit));
   success(res, data);
 });
