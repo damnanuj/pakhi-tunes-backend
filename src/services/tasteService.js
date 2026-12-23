@@ -1,0 +1,302 @@
+import ListeningDaily from '../models/ListeningDaily.js';
+import TasteProfile from '../models/TasteProfile.js';
+import { getIstDayKey } from '../utils/istDayKey.js';
+import { normalizeDeviceId } from './guestService.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DECAY_PER_DAY = 0.97;
+const DROP_BELOW = 0.05;
+const MAX_ENTRIES = { languages: 40, artists: 300, albums: 300, genres: 40 };
+const SCORE_FIELDS = Object.keys(MAX_ENTRIES);
+
+const MAX_SKIPS = 200;
+const SKIP_MEMORY_MS = 14 * DAY_MS;
+const SKIP_WINDOW_MS = 30 * 1000;
+const COMPLETE_RATIO = 0.7;
+const REPEAT_PLAYS = 3;
+const REPEAT_WINDOW_DAYS = 7;
+const MAX_SONG_ARTISTS = 4;
+
+export const WEIGHTS = {
+  pick: 5,
+  playlistPickArtist: 2,
+  listenArtist: 1,
+  listenLanguage: 0.5,
+  listenAlbum: 0.5,
+  listenGenre: 1,
+  skipArtist: -1,
+  like: 3,
+  playlistAdd: 2,
+  repeat: 2,
+};
+
+const SAFE_KEY = /^[A-Za-z0-9_-]{1,64}$/;
+
+function safeKey(value) {
+  const key = String(value ?? '').trim();
+  return SAFE_KEY.test(key) ? key : null;
+}
+
+function cleanText(value, max = 120) {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+// ---------------------------------------------------------------------------
+// Listener + song shape
+// ---------------------------------------------------------------------------
+
+/** → { listenerType, listenerId } for a user or a guest device, or null */
+export function listenerKeyFrom({ userId = null, deviceId = null } = {}) {
+  if (userId) return { listenerType: 'user', listenerId: String(userId) };
+  const device = normalizeDeviceId(deviceId);
+  return device ? { listenerType: 'guest', listenerId: device } : null;
+}
+
+/** → taste fields of a song from any request body (report, like, playlist add) */
+export function normalizeTasteSong(body = {}) {
+  const artists = (Array.isArray(body.artists) ? body.artists : [])
+    .map((a) => ({ id: safeKey(a?.id), name: cleanText(a?.name) }))
+    .filter((a) => a.id)
+    .slice(0, MAX_SONG_ARTISTS);
+
+  return {
+    songId: cleanText(body.songId, 64),
+    language: safeKey(String(body.language ?? '').toLowerCase()),
+    artists,
+    albumId: safeKey(body.albumId),
+    albumName: cleanText(body.albumName),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Score writes
+// ---------------------------------------------------------------------------
+
+/** → collects $inc / $set paths for one update */
+function createScoreUpdate() {
+  const $inc = {};
+  const $set = {};
+  return {
+    add(field, id, name, amount) {
+      const key = safeKey(id);
+      if (!key || !amount) return;
+      $inc[`${field}.${key}.score`] = ($inc[`${field}.${key}.score`] ?? 0) + amount;
+      if (name) $set[`${field}.${key}.name`] = name;
+    },
+    build() {
+      const update = {};
+      if (Object.keys($inc).length) update.$inc = $inc;
+      if (Object.keys($set).length) update.$set = $set;
+      return update;
+    },
+  };
+}
+
+function addSongScores(scores, song, { artist = 0, language = 0, album = 0 }) {
+  for (const a of song.artists) scores.add('artists', a.id, a.name, artist);
+  if (song.language) scores.add('languages', song.language, song.language, language);
+  if (song.albumId) scores.add('albums', song.albumId, song.albumName, album);
+}
+
+async function writeScores(key, update, extra = {}) {
+  const merged = { ...update, ...extra };
+  if (!Object.keys(merged).length) return;
+  await decayIfDue(key);
+  await TasteProfile.updateOne(
+    key,
+    { ...merged, $setOnInsert: { lastDecayAt: new Date() } },
+    { upsert: true }
+  );
+}
+
+/** → creates an empty profile when missing, never touches an existing one */
+export async function ensureTasteProfile(key) {
+  await TasteProfile.updateOne(
+    key,
+    { $setOnInsert: { lastDecayAt: new Date() } },
+    { upsert: true }
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Decay: scores fade 3% a day so old habits lose weight
+// ---------------------------------------------------------------------------
+
+function decayField(entries, factor, limit) {
+  const rows = Object.entries(entries ?? {})
+    .map(([id, row]) => [id, { name: row?.name ?? '', score: (row?.score ?? 0) * factor }])
+    .filter(([, row]) => Math.abs(row.score) >= DROP_BELOW)
+    .sort((a, b) => b[1].score - a[1].score)
+    .slice(0, limit);
+  return Object.fromEntries(rows.map(([id, row]) => [id, { ...row, score: Number(row.score.toFixed(3)) }]));
+}
+
+/** → applies pending decay once per day, returns the fresh lean profile */
+async function decayIfDue(key) {
+  const doc = await TasteProfile.findOne(key).lean();
+  if (!doc) return null;
+
+  const lastDecayAt = new Date(doc.lastDecayAt ?? doc.createdAt ?? Date.now());
+  const days = Math.floor((Date.now() - lastDecayAt.getTime()) / DAY_MS);
+  if (days < 1) return doc;
+
+  const factor = DECAY_PER_DAY ** days;
+  const $set = { lastDecayAt: new Date(lastDecayAt.getTime() + days * DAY_MS) };
+  for (const field of SCORE_FIELDS) {
+    $set[field] = decayField(doc[field], factor, MAX_ENTRIES[field]);
+  }
+  $set.recentSkips = (doc.recentSkips ?? []).filter(
+    (s) => Date.now() - new Date(s.at).getTime() < SKIP_MEMORY_MS
+  );
+
+  // → guarded by lastDecayAt so two parallel calls never decay twice
+  await TasteProfile.updateOne({ ...key, lastDecayAt: doc.lastDecayAt }, { $set });
+  return { ...doc, ...$set };
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+/** → decayed lean profile, or null when the listener has none yet */
+export async function getTasteProfile(key) {
+  if (!key) return null;
+  return decayIfDue(key);
+}
+
+/** → song ids skipped in the last 14 days */
+export function recentSkipIds(profile) {
+  const now = Date.now();
+  return new Set(
+    (profile?.recentSkips ?? [])
+      .filter((s) => now - new Date(s.at).getTime() < SKIP_MEMORY_MS)
+      .map((s) => s.songId)
+  );
+}
+
+/** → top n entries of a score map, highest first: [{ id, name, score }] */
+export function topEntries(profile, field, n = 10) {
+  return Object.entries(profile?.[field] ?? {})
+    .map(([id, row]) => ({ id, name: row?.name ?? '', score: row?.score ?? 0 }))
+    .filter((row) => row.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, n);
+}
+
+async function playsInLastWeek(key, songId) {
+  const fromKey = getIstDayKey(new Date(Date.now() - (REPEAT_WINDOW_DAYS - 1) * DAY_MS));
+  const rows = await ListeningDaily.find({
+    listenerType: key.listenerType,
+    listenerId: key.listenerId,
+    dayKey: { $gte: fromKey },
+    songId,
+  })
+    .select({ plays: 1 })
+    .lean();
+  return rows.reduce((sum, row) => sum + (row.plays ?? 0), 0);
+}
+
+/**
+ * End of one play → taste update.
+ * completed ≥70% = positive, skipped within 30s = negative, anything else is ignored.
+ */
+export async function applyListenSignal(key, signal) {
+  if (!key) return;
+  const song = normalizeTasteSong(signal);
+  if (!song.songId) return;
+
+  const playedMs = Math.max(0, Number(signal.playedMs) || 0);
+  const durationMs = Math.max(0, Number(signal.durationSec) || 0) * 1000;
+  const scores = createScoreUpdate();
+
+  if (signal.endReason === 'skipped' && playedMs < SKIP_WINDOW_MS) {
+    addSongScores(scores, song, { artist: WEIGHTS.skipArtist });
+    await writeScores(key, scores.build(), {
+      $push: { recentSkips: { $each: [{ songId: song.songId, at: new Date() }], $slice: -MAX_SKIPS } },
+    });
+    return;
+  }
+
+  const ratio = durationMs > 0 ? playedMs / durationMs : 0;
+  if (ratio < COMPLETE_RATIO) return;
+
+  addSongScores(scores, song, {
+    artist: WEIGHTS.listenArtist,
+    language: WEIGHTS.listenLanguage,
+    album: WEIGHTS.listenAlbum,
+  });
+
+  if (signal.sourceType === 'genre' && signal.sourceId) {
+    scores.add('genres', signal.sourceId, signal.sourceId, WEIGHTS.listenGenre);
+  }
+
+  // → 3rd play of the same song this week = a favourite in the making
+  if ((await playsInLastWeek(key, song.songId)) === REPEAT_PLAYS) {
+    addSongScores(scores, song, { artist: WEIGHTS.repeat });
+  }
+
+  await writeScores(key, scores.build());
+}
+
+export async function applyLike(key, body) {
+  const scores = createScoreUpdate();
+  addSongScores(scores, normalizeTasteSong(body), {
+    artist: WEIGHTS.like,
+    language: WEIGHTS.like / 2,
+    album: WEIGHTS.like / 2,
+  });
+  await writeScores(key, scores.build());
+}
+
+export async function applyPlaylistAdd(key, body) {
+  const scores = createScoreUpdate();
+  addSongScores(scores, normalizeTasteSong(body), {
+    artist: WEIGHTS.playlistAdd,
+    language: WEIGHTS.playlistAdd / 2,
+    album: WEIGHTS.playlistAdd / 2,
+  });
+  await writeScores(key, scores.build());
+}
+
+/** → never throws: taste updates must not break the request that triggered them */
+export function applySafely(task) {
+  return Promise.resolve()
+    .then(task)
+    .catch((error) => console.error('[taste] update failed:', error?.message ?? error));
+}
+
+/**
+ * Guest → user on login / signup.
+ * Scores add up, picks move over only if the user has not finished setup.
+ */
+export async function mergeGuestIntoUser(deviceId, userId) {
+  const guestKey = listenerKeyFrom({ deviceId });
+  const userKey = listenerKeyFrom({ userId });
+  if (!guestKey || !userKey) return;
+
+  const guest = await decayIfDue(guestKey);
+  if (!guest) return;
+
+  const scores = createScoreUpdate();
+  for (const field of SCORE_FIELDS) {
+    for (const [id, row] of Object.entries(guest[field] ?? {})) {
+      scores.add(field, id, row?.name, row?.score ?? 0);
+    }
+  }
+
+  const extra = {};
+  if (guest.recentSkips?.length) {
+    extra.$push = { recentSkips: { $each: guest.recentSkips, $slice: -MAX_SKIPS } };
+  }
+  await writeScores(userKey, scores.build(), extra);
+
+  if (guest.picks?.completedAt) {
+    await ensureTasteProfile(userKey);
+    await TasteProfile.updateOne(
+      { ...userKey, 'picks.completedAt': null },
+      { $set: { picks: guest.picks } }
+    );
+  }
+
+  await TasteProfile.deleteOne(guestKey);
+}
