@@ -3,6 +3,8 @@ import { scrapeArtistSongs } from '../scrapers/artistSongsScraper.js';
 import { scrapeCatalogPlaylist } from '../scrapers/catalogPlaylistScraper.js';
 import { fetchLanguageCharts } from '../scrapers/chartsScraper.js';
 import { scrapeNewReleases } from '../scrapers/newReleasesScraper.js';
+import { fetchSongsByIds } from '../scrapers/songDetailsScraper.js';
+import { fetchSongSuggestions } from '../scrapers/songSuggestionsScraper.js';
 import { CATALOG_CACHE_TTL, getOrSet } from '../utils/catalogCache.js';
 
 /**
@@ -84,6 +86,34 @@ export function getNewSongs(language, limit = 50) {
     },
     []
   );
+}
+
+/** → upstream radio for a seed song ("sounds like this") */
+export function getRadioSongs(seedSongId) {
+  return cached(
+    `radio:${seedSongId}`,
+    CATALOG_CACHE_TTL.radio,
+    async () => {
+      const { songs } = await fetchSongSuggestions(baseUrl(), seedSongId, 40, 0);
+      return songs.length ? songs : null;
+    },
+    []
+  );
+}
+
+/** → one full song (language, artists, album...) by id */
+export function getSongMeta(songId) {
+  return cached(
+    `songMeta:${songId}`,
+    CATALOG_CACHE_TTL.songMeta,
+    async () => (await fetchSongsByIds(baseUrl(), [songId]))[0] ?? null,
+    null
+  );
+}
+
+/** → full songs by id, not cached (ids change per listener) */
+export function getSongsByIds(ids) {
+  return fetchSongsByIds(baseUrl(), ids).catch(() => []);
 }
 
 /** → the "Top 50" style chart songs for a language */

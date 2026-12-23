@@ -25,6 +25,7 @@ import deviceRoutes from './routes/deviceRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import recapRoutes from './routes/recapRoutes.js';
 import tasteRoutes from './routes/tasteRoutes.js';
+import recommendationRoutes from './routes/recommendationRoutes.js';
 import { errorHandler } from './middlewares/errorHandler.js';
 import { limiters, routeLimits } from './middlewares/rateLimit.js';
 
@@ -71,6 +72,7 @@ app.use('/devices', deviceRoutes);
 app.use('/notifications', notificationRoutes);
 app.use('/recap', recapRoutes);
 app.use('/taste', tasteRoutes);
+app.use('/recommendations', recommendationRoutes);
 
 app.use(errorHandler);
 
