@@ -85,7 +85,7 @@ export function rankPool(pool, { score, recent = new Set(), skips = new Set(), e
     let value = score(song, sources);
     if (recent.has(song.id)) value -= RECENT_PENALTY;
     // → light shuffle so the same song never gives the same list twice
-    ranked.push({ song, score: value + Math.random() * JITTER });
+    ranked.push({ song, sources, score: value + Math.random() * JITTER });
   }
   return ranked.sort((a, b) => b.score - a.score);
 }

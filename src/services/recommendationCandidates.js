@@ -47,7 +47,10 @@ export const primaryArtistIds = (song) =>
 /** → listener languages in order: setup picks, then learned, else Hindi */
 export function listenerLanguages(profile) {
   const picked = profile?.picks?.languages ?? [];
-  const learned = topEntries(profile, 'languages', 4).map((l) => l.id);
+  // → a language heard once or twice is not a taste yet
+  const top = topEntries(profile, 'languages', 4);
+  const floor = (top[0]?.score ?? 0) * 0.2;
+  const learned = top.filter((l) => l.score >= floor).map((l) => l.id);
   const all = [...new Set([...picked, ...learned])];
   return all.length ? all : [DEFAULT_LANGUAGE];
 }
@@ -106,12 +109,12 @@ async function pickedPlaylistSongs(profile, count = 12) {
   return playlist ? sample(await getPlaylistSongs(playlist.id, 50), count) : [];
 }
 
-/** → a few songs the user loved but has not played for a week (users only) */
-async function lovedSongs(key, count = 5) {
+/** → a few songs the user loved but has not played for `idleDays` (users only) */
+async function lovedSongs(key, count = 5, idleDays = 7) {
   if (key?.listenerType !== 'user') return [];
   const rows = await UserSongStats.find({
     userId: key.listenerId,
-    lastPlayedAt: { $lt: new Date(Date.now() - 7 * DAY_MS) },
+    lastPlayedAt: { $lt: new Date(Date.now() - idleDays * DAY_MS) },
   })
     .sort({ totalListenedMs: -1 })
     .limit(30)

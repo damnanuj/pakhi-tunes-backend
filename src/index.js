@@ -9,6 +9,8 @@ import { startHostTimeoutSweeper } from './services/sessionLifecycleService.js';
 import { cleanupInactiveGuests } from './jobs/guestCleanup.js';
 import { runPresenceMinuteJobs } from './jobs/presenceJobs.js';
 import { runNotificationJobs } from './jobs/notificationJobs.js';
+import { runDailyMixJobs } from './jobs/mixJobs.js';
+import { IST_TIME_ZONE } from './utils/istDayKey.js';
 
 const PORT = process.env.PORT || 8000;
 
@@ -66,6 +68,20 @@ if (!isVercel) {
             console.error('[notifications] Scheduled job failed:', error);
           }
         });
+
+        // → Daily Mix, ready before the morning
+        cron.schedule(
+          '0 4 * * *',
+          async () => {
+            try {
+              const result = await runDailyMixJobs();
+              console.log('[mixes] Built daily mixes:', result);
+            } catch (error) {
+              console.error('[mixes] Daily mix job failed:', error);
+            }
+          },
+          { timezone: IST_TIME_ZONE }
+        );
       });
     })
     .catch((error) => {
