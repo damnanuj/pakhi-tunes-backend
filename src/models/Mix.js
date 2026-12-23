@@ -1,33 +1,42 @@
 import mongoose from 'mongoose';
 
 /**
- * Daily Mix → one per listener per IST day, ~20 songs.
+ * Daily Mixes → one document per listener (same keys as ListeningDaily),
+ * holding 3 mixes of ~20 songs. No song appears in two mixes.
  *
- * listenerType user / guest → personal mix (same keys as ListeningDaily).
- * listenerType default      → language mix for listeners without one,
- *                             listenerId = language slug ('hindi').
- *
- * Songs are stored whole, so opening the mix needs no catalog call.
- * Old mixes expire on their own after 3 days.
+ * Rebuilt nightly, and on read when new listening came in (15 min apart at most).
+ * Songs are stored whole, so opening a mix needs no catalog call.
+ * Listeners who stop coming back lose their mixes after 30 days.
  */
-const MIX_TTL_SECONDS = 3 * 24 * 60 * 60;
+const MIX_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 const mixSchema = new mongoose.Schema(
   {
-    listenerType: { type: String, enum: ['user', 'guest', 'default'], required: true },
-    listenerId: { type: String, required: true, trim: true },
-    dayKey: { type: String, required: true, trim: true },
-    title: { type: String, default: 'Daily Mix', trim: true },
+    key: { type: String, required: true },
+    title: { type: String, default: '', trim: true },
     subtitle: { type: String, default: '', trim: true },
     image: { type: [{ _id: false, quality: String, url: String }], default: [] },
     languages: { type: [String], default: [] },
     songs: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  },
+  { _id: false, minimize: false }
+);
+
+const mixSetSchema = new mongoose.Schema(
+  {
+    listenerType: { type: String, enum: ['user', 'guest'], required: true },
+    listenerId: { type: String, required: true, trim: true },
+    /** IST day of the build → a new day means a fresh build */
+    dayKey: { type: String, required: true, trim: true },
     builtAt: { type: Date, default: Date.now },
+    /** latest 30s+ play the build was based on */
+    lastPlayAt: { type: Date, default: null },
+    mixes: { type: [mixSchema], default: [] },
   },
   { timestamps: true, minimize: false }
 );
 
-mixSchema.index({ listenerType: 1, listenerId: 1, dayKey: 1 }, { unique: true });
-mixSchema.index({ builtAt: 1 }, { expireAfterSeconds: MIX_TTL_SECONDS });
+mixSetSchema.index({ listenerType: 1, listenerId: 1 }, { unique: true });
+mixSetSchema.index({ builtAt: 1 }, { expireAfterSeconds: MIX_TTL_SECONDS });
 
-export default mongoose.model('Mix', mixSchema);
+export default mongoose.model('Mix', mixSetSchema);

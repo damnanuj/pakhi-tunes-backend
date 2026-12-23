@@ -1,5 +1,5 @@
 import { getGenreBySlug } from '../config/genreConfig.js';
-import ListeningDaily from '../models/ListeningDaily.js';
+import ListeningDaily, { LEGACY_GUEST_SONG_ID } from '../models/ListeningDaily.js';
 import UserSongStats from '../models/UserSongStats.js';
 import { getIstDayKey } from '../utils/istDayKey.js';
 import {
@@ -15,6 +15,8 @@ import { homeLanguages, topEntries } from './tasteService.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SOURCE_TIMEOUT_MS = 4000;
+// → a play counts as "listened" after 30s (unlocks mixes, seeds them)
+export const MIN_LISTEN_MS = 30 * 1000;
 export const DEFAULT_LANGUAGE = 'hindi';
 
 // ---------------------------------------------------------------------------
@@ -68,6 +70,29 @@ export async function recentlyPlayedIds(key, days = 3) {
     .select({ songId: 1 })
     .lean();
   return new Set(rows.map((row) => row.songId));
+}
+
+/**
+ * → latest songs listened to for 30s+ (last 14 days), newest first.
+ * { songIds, lastPlayAt } · no songIds = nothing listened yet.
+ */
+export async function recentPlays(key, limit = 5) {
+  if (!key) return { songIds: [], lastPlayAt: null };
+  const rows = await ListeningDaily.find({
+    listenerType: key.listenerType,
+    listenerId: key.listenerId,
+    dayKey: { $gte: getIstDayKey(new Date(Date.now() - 13 * DAY_MS)) },
+    songId: { $ne: LEGACY_GUEST_SONG_ID },
+    listenedMs: { $gte: MIN_LISTEN_MS },
+  })
+    .sort({ lastPlayedAt: -1 })
+    .limit(limit * 3)
+    .select({ songId: 1, lastPlayedAt: 1 })
+    .lean();
+
+  // → same song on several days → once
+  const songIds = [...new Set(rows.map((row) => row.songId))].slice(0, limit);
+  return { songIds, lastPlayAt: rows[0]?.lastPlayedAt ?? null };
 }
 
 // ---------------------------------------------------------------------------
