@@ -1,4 +1,3 @@
-import ActiveSession from '../models/ActiveSession.js';
 import {
   isStillInRoom,
   markHostDisconnected,
@@ -6,7 +5,7 @@ import {
 } from '../services/sessionLifecycleService.js';
 import { verifyToken } from '../utils/jwt.js';
 import { registerHostEvents } from './hostEvents.js';
-import { registerListenerEvents, removeListenerFromSession } from './listenerEvents.js';
+import { registerListenerEvents, removeListener } from './listenerEvents.js';
 import { safeEvents } from './safeEvents.js';
 
 /** Only signed-in people can open a socket. */
@@ -32,8 +31,7 @@ async function handleDisconnect(io, socket) {
   if (role === 'host') {
     await markHostDisconnected(sessionId);
   } else {
-    const session = await ActiveSession.findById(sessionId);
-    await removeListenerFromSession(io, session, socket.user.id);
+    await removeListener(io, sessionId, socket.user.id);
   }
 }
 
@@ -45,8 +43,11 @@ export function registerSessionSocket(io) {
     socket.data.role = null;
     socket.data.sessionId = null;
 
+    const on = safeEvents(socket);
+    // → phones measure how far their clock is from the server's, see serverClock.ts
+    on('clock:sync', (_payload, ack) => ack({ now: Date.now() }));
+    on('disconnect', () => handleDisconnect(io, socket));
     registerHostEvents(io, socket);
     registerListenerEvents(io, socket);
-    safeEvents(socket)('disconnect', () => handleDisconnect(io, socket));
   });
 }

@@ -68,7 +68,8 @@ const activeSessionSchema = new mongoose.Schema(
     trackDuration: { type: Number, default: 0 },
     playing: { type: Boolean, default: false },
     positionMs: { type: Number, default: 0 },
-    listenerCount: { type: Number, default: 0 },
+    // When positionMs was true, so a reader can work out the position of now.
+    positionAt: { type: Date, default: Date.now },
     listeners: { type: [sessionListenerSchema], default: [] },
     queue: { type: [sessionQueueItemSchema], default: [] },
     visibility: {
@@ -90,8 +91,7 @@ const activeSessionSchema = new mongoose.Schema(
       type: Date,
       default: () => new Date(Date.now() + 6 * 60 * 60 * 1000),
     },
-    // Optional GeoJSON point. Never leave { type: 'Point' } without coordinates —
-    // mongoose will fail validation and an uncaught save kills the Node process.
+    // Optional GeoJSON point, only for nearby sessions.
     location: {
       type: {
         type: String,
@@ -133,22 +133,6 @@ function hasValidCoordinates(location) {
   );
 }
 
-function stripInvalidLocation(doc) {
-  if (!doc) return;
-  if (!hasValidCoordinates(doc.location)) {
-    // Clear before validation — setting undefined alone can leave a partial
-    // { type: 'Point' } subdoc that still fails coordinates required checks.
-    if (typeof doc.set === 'function') {
-      doc.set('location', undefined);
-    } else {
-      doc.location = undefined;
-    }
-    if (typeof doc.markModified === 'function') {
-      doc.markModified('location');
-    }
-  }
-}
-
 function mapListeners(listeners) {
   if (!Array.isArray(listeners)) return [];
   return listeners.map((listener) => ({
@@ -187,17 +171,6 @@ function mapQueue(queue) {
   }));
 }
 
-// Must run on validate (not only save) — mongoose validates before pre('save').
-activeSessionSchema.pre('validate', function stripLocationOnValidate(next) {
-  stripInvalidLocation(this);
-  next();
-});
-
-activeSessionSchema.pre('save', function stripLocationOnSave(next) {
-  stripInvalidLocation(this);
-  next();
-});
-
 activeSessionSchema.pre('findOneAndUpdate', function stripLocationOnUpdate(next) {
   const update = this.getUpdate() ?? {};
   const $set = update.$set ?? update;
@@ -232,7 +205,8 @@ activeSessionSchema.methods.toPublicObject = function toPublicObject() {
     trackDuration: this.trackDuration ?? 0,
     playing: this.playing,
     positionMs: this.positionMs,
-    listenerCount: this.listenerCount,
+    positionAt: (this.positionAt ?? this.updatedAt)?.getTime() ?? null,
+    listenerCount: this.listeners.length,
     listeners: mapListeners(this.listeners),
     queue: mapQueue(this.queue),
     visibility: this.visibility ?? 'nearby',

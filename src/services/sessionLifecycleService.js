@@ -2,6 +2,7 @@ import ActiveSession, {
   HOST_REJOIN_WINDOW_MS,
   sessionExpiryDate,
 } from '../models/ActiveSession.js';
+import { forgetRoom, openRoomIds } from './roomPlaybackService.js';
 
 let ioRef = null;
 let sweepTimer = null;
@@ -20,12 +21,15 @@ export function sessionRoom(sessionId) {
   return `session:${sessionId}`;
 }
 
-function roomSize(io, room) {
-  try {
-    return io?.sockets?.adapter?.rooms?.get(room)?.size ?? 0;
-  } catch {
-    return 0;
+/** Nobody connected here is in this room any more. */
+function leaveClosedRoom(id) {
+  for (const { data } of ioRef?.sockets.sockets.values() ?? []) {
+    if (data.sessionId === id) {
+      data.role = null;
+      data.sessionId = null;
+    }
   }
+  ioRef?.socketsLeave(sessionRoom(id));
 }
 
 /**
@@ -45,22 +49,20 @@ export async function terminateSession(
   const id = sessionId ? String(sessionId) : '';
   if (!id) return { ok: false, sessionId: null, deleted: false, notified: 0 };
 
-  const io = ioRef;
   const room = sessionRoom(id);
-  const notified = roomSize(io, room);
-
-  if (io) {
-    io.to(room).emit('session:ended', {
-      type: 'SESSION_ENDED',
-      sessionId: id,
-      reason,
-    });
-  }
+  const members = (ioRef?.sockets.adapter.rooms.get(room)?.size) ?? 0;
+  ioRef?.to(room).emit('session:ended', {
+    type: 'SESSION_ENDED',
+    sessionId: id,
+    reason,
+  });
+  leaveClosedRoom(id);
+  forgetRoom(id);
 
   let deleted = false;
   try {
     const result = await ActiveSession.deleteOne({ _id: id });
-    deleted = (result?.deletedCount ?? 0) > 0;
+    deleted = result.deletedCount > 0;
   } catch (error) {
     console.error(
       `[session] terminate delete failed (source=${source}, sessionId=${id}):`,
@@ -68,19 +70,11 @@ export async function terminateSession(
     );
   }
 
-  if (io) {
-    try {
-      io.socketsLeave(room);
-    } catch {
-      /* adapter may already have dropped the room */
-    }
-  }
-
   console.log(
-    `[session] terminated sessionId=${id} source=${source} deleted=${deleted} notified=${notified}`
+    `[session] terminated sessionId=${id} source=${source} deleted=${deleted} notified=${members}`
   );
 
-  return { ok: true, sessionId: id, deleted, notified };
+  return { ok: true, sessionId: id, deleted, notified: members };
 }
 
 /**
@@ -161,16 +155,13 @@ export async function giveLostRoomsTime() {
   );
 }
 
-/** Rooms with someone connected to this server, and the ones whose host is here. */
-function connectedRooms() {
-  const all = new Set();
-  const hosted = new Set();
+/** Rooms whose host is connected to this server. */
+function hostedRoomIds() {
+  const ids = new Set();
   for (const { data } of ioRef?.sockets.sockets.values() ?? []) {
-    if (!data.sessionId) continue;
-    all.add(String(data.sessionId));
-    if (data.role === 'host') hosted.add(String(data.sessionId));
+    if (data.role === 'host') ids.add(data.sessionId);
   }
-  return { all: [...all], hosted: [...hosted] };
+  return [...ids];
 }
 
 /** A room lives as long as its host is connected, however quiet the host's app is. */
@@ -192,12 +183,13 @@ async function keepHostedRoomsAlive(hosted) {
 }
 
 /** The API runs on another server, so a room ended there still has to be closed here. */
-async function closeRoomsEndedElsewhere(all) {
-  if (all.length === 0) return;
-  const open = await ActiveSession.find({ _id: { $in: all } }).select('_id').lean();
+async function closeRoomsEndedElsewhere() {
+  const ids = openRoomIds();
+  if (ids.length === 0) return;
+  const open = await ActiveSession.find({ _id: { $in: ids } }).select('_id').lean();
   const openIds = new Set(open.map((room) => String(room._id)));
   await Promise.all(
-    all
+    ids
       .filter((id) => !openIds.has(id))
       .map((id) => terminateSession(id, { source: 'ended-elsewhere' }))
   );
@@ -230,9 +222,9 @@ export async function sweepStaleHostSessions() {
     if (!hasCaughtUp) await giveLostRoomsTime();
     hasCaughtUp = true;
 
-    const { all, hosted } = connectedRooms();
+    const hosted = hostedRoomIds();
     await keepHostedRoomsAlive(hosted);
-    await closeRoomsEndedElsewhere(all);
+    await closeRoomsEndedElsewhere();
     await closeAbandonedRooms(hosted);
   } catch (error) {
     console.error('[session] room check failed:', error?.message ?? error);

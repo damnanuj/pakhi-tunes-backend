@@ -1,14 +1,5 @@
 export const MAX_ROOM_QUEUE_SIZE = 50;
 
-/** The link listeners play when the host picks a queued song. */
-export function bestDownloadUrl(downloadUrl) {
-  if (!Array.isArray(downloadUrl) || downloadUrl.length === 0) return '';
-  const preferred =
-    downloadUrl.find((entry) => /320|160|96|48/.test(String(entry.quality))) ??
-    downloadUrl[downloadUrl.length - 1];
-  return typeof preferred?.url === 'string' ? preferred.url.trim() : '';
-}
-
 /** Checks a song sent for the room queue and keeps only the fields we store. */
 export function validateQueueAddPayload(payload) {
   const songId =

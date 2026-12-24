@@ -5,10 +5,12 @@ import { terminateSession } from '../services/sessionLifecycleService.js';
 import { success } from '../utils/apiResponse.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { generateUniqueRoomCode } from '../utils/roomCode.js';
+import { randomRoomCode } from '../utils/roomCode.js';
 
 const DEFAULT_RADIUS_METERS = 500;
 const MAX_RADIUS_METERS = 5000;
+const ROOM_CODE_ATTEMPTS = 5;
+const DUPLICATE_KEY = 11000;
 
 function parseCoordinates(lat, lng) {
   const latitude = parseFloat(lat);
@@ -31,7 +33,7 @@ function parseRadius(radius) {
 }
 
 export const upsertSession = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user.id);
+  const user = await User.findById(req.user.id).select('name avatar discoverable').lean();
   if (!user) throw new AppError('User not found', 404);
   if (!user.discoverable) {
     throw new AppError('Enable nearby listening in your profile to host a session', 403);
@@ -68,6 +70,7 @@ export const upsertSession = asyncHandler(async (req, res) => {
         trackDuration: Number(trackDuration) || 0,
         playing: playing !== false,
         positionMs: Math.max(0, Number(positionMs) || 0),
+        positionAt: new Date(),
         visibility: 'nearby',
         hostConnected: false,
         hostLastSeenAt: new Date(),
@@ -85,97 +88,63 @@ export const upsertSession = asyncHandler(async (req, res) => {
   success(res, { session: session.toPublicObject() }, 200);
 });
 
-function isRoomCodeDuplicateError(error) {
-  return (
-    error?.code === 11000 &&
-    (error?.keyPattern?.roomCode === 1 ||
-      Boolean(error?.keyValue?.roomCode) ||
-      String(error?.message ?? '').includes('roomCode'))
-  );
-}
-
-function fourDigitRoomCode() {
-  return String(Math.floor(Math.random() * 10000)).padStart(4, '0');
+/** What the host is playing while creating the room; nothing at all is fine too. */
+function readPlayback(body) {
+  const hasTrack = Boolean(body.trackId);
+  const text = (value) => (hasTrack ? (value ?? '') : '');
+  return {
+    trackId: text(body.trackId),
+    trackTitle: text(body.trackTitle),
+    trackArtist: text(body.trackArtist),
+    trackArtwork: text(body.trackArtwork),
+    trackUri: text(body.trackUri),
+    trackDuration: hasTrack ? Number(body.trackDuration) || 0 : 0,
+    playing: hasTrack && body.playing !== false,
+    positionMs: hasTrack ? Math.max(0, Number(body.positionMs) || 0) : 0,
+    positionAt: new Date(),
+  };
 }
 
 export const createPrivateRoom = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user.id);
+  const hostId = req.user.id;
+  const [user, existing] = await Promise.all([
+    User.findById(hostId).select('name avatar').lean(),
+    ActiveSession.findOne({ hostId }).select('visibility roomCode').lean(),
+  ]);
   if (!user) throw new AppError('User not found', 404);
 
-  const {
-    trackId,
-    trackTitle,
-    trackArtist,
-    trackArtwork,
-    trackUri,
-    trackDuration,
-    playing,
-    positionMs,
-  } = req.body ?? {};
-
-  const existing = await ActiveSession.findOne({ hostId: req.user.id });
-  const preservingPrivate = existing?.visibility === 'private';
-  let roomCode = preservingPrivate ? existing.roomCode : null;
-  if (!roomCode) {
-    roomCode = await generateUniqueRoomCode();
-  }
-
-  const hasTrack = Boolean(trackId);
   const now = new Date();
   const $set = {
-    hostId: req.user.id,
     hostName: user.name,
     hostAvatar: user.avatar ?? null,
-    trackId: hasTrack ? trackId : '',
-    trackTitle: hasTrack ? (trackTitle ?? '') : '',
-    trackArtist: hasTrack ? (trackArtist ?? '') : '',
-    trackArtwork: hasTrack ? (trackArtwork ?? '') : '',
-    trackUri: hasTrack ? (trackUri ?? '') : '',
-    trackDuration: hasTrack ? Number(trackDuration) || 0 : 0,
-    playing: hasTrack ? playing !== false : false,
-    positionMs: hasTrack ? Math.max(0, Number(positionMs) || 0) : 0,
+    ...readPlayback(req.body ?? {}),
     visibility: 'private',
-    roomCode,
-    listeners: preservingPrivate ? existing.listeners ?? [] : [],
-    listenerCount: preservingPrivate ? existing.listenerCount ?? 0 : 0,
     hostConnected: false,
     hostLastSeenAt: now,
     expiresAt: sessionExpiryDate(now.getTime()),
   };
 
-  // Keep the collaborative queue when the same host re-opens an existing private room.
-  // Reset queue only for new rooms or when flipping from nearby → private.
-  if (!preservingPrivate) {
-    $set.queue = [];
-  }
+  // Opening a room that is still there keeps its code, listeners and queue.
+  const isReopening = existing?.visibility === 'private' && Boolean(existing.roomCode);
+  if (!isReopening) Object.assign($set, { listeners: [], queue: [] });
 
-  const updateOptions = {
-    upsert: true,
-    new: true,
-    setDefaultsOnInsert: false,
-  };
-
-  let session;
-  try {
-    session = await ActiveSession.findOneAndUpdate(
-      { hostId: req.user.id },
-      { $set, $unset: { location: 1 } },
-      updateOptions
-    );
-  } catch (error) {
-    if (!isRoomCodeDuplicateError(error) || preservingPrivate) {
-      throw error;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const session = await ActiveSession.findOneAndUpdate(
+        { hostId },
+        {
+          $set: { ...$set, roomCode: isReopening ? existing.roomCode : randomRoomCode() },
+          $unset: { location: 1 },
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: false }
+      );
+      success(res, { session: session.toPublicObject() }, 200);
+      return;
+    } catch (error) {
+      // → the code is taken: try another one
+      if (error?.code !== DUPLICATE_KEY || attempt >= ROOM_CODE_ATTEMPTS) throw error;
     }
-    // Race on roomCode unique index — retry once with a fresh code.
-    $set.roomCode = fourDigitRoomCode();
-    session = await ActiveSession.findOneAndUpdate(
-      { hostId: req.user.id },
-      { $set, $unset: { location: 1 } },
-      updateOptions
-    );
   }
-
-  success(res, { session: session.toPublicObject() }, 200);
 });
 
 export const getSessionByCode = asyncHandler(async (req, res) => {
@@ -213,8 +182,9 @@ export const getNearbySessions = asyncHandler(async (req, res) => {
         },
       },
     },
-    { $sort: { distanceMeters: 1 } },
+    // → $geoNear already returns the closest first
     { $limit: 50 },
+    { $project: { queue: 0, 'listeners.avatar': 0 } },
   ]);
 
   const results = sessions.map((s) => ({
@@ -230,7 +200,7 @@ export const getNearbySessions = asyncHandler(async (req, res) => {
     trackDuration: s.trackDuration ?? 0,
     playing: s.playing,
     positionMs: s.positionMs,
-    listenerCount: s.listenerCount,
+    listenerCount: s.listeners?.length ?? 0,
     visibility: s.visibility ?? 'nearby',
     roomCode: s.roomCode ?? null,
     distanceMeters: Math.round(s.distanceMeters ?? 0),
@@ -241,7 +211,7 @@ export const getNearbySessions = asyncHandler(async (req, res) => {
 });
 
 export const deleteSession = asyncHandler(async (req, res) => {
-  const session = await ActiveSession.findById(req.params.id);
+  const session = await ActiveSession.findById(req.params.id).select('hostId').lean();
 
   // Idempotent: the socket host:stop path may have already ended and broadcast
   // this room, and clients call REST as a fallback.
@@ -258,6 +228,7 @@ export const deleteSession = asyncHandler(async (req, res) => {
   success(res, { stopped: true });
 });
 
+/** Older apps report a nearby host's position here; newer ones use the socket. */
 export const updateSessionPosition = asyncHandler(async (req, res) => {
   const session = await ActiveSession.findById(req.params.id);
   if (!session) throw new AppError('Session not found', 404);
@@ -265,33 +236,25 @@ export const updateSessionPosition = asyncHandler(async (req, res) => {
     throw new AppError('Only the host can update this session', 403);
   }
 
-  // Private rooms persist playback via socket host:heartbeat — skip REST double-write.
-  if (session.visibility === 'private') {
-    success(res, { session: session.toPublicObject() });
-    return;
+  // Private rooms are kept up to date over the socket only.
+  if (session.visibility !== 'private') {
+    const { positionMs, playing, latitude, longitude, trackId } = req.body;
+    if (positionMs !== undefined) {
+      session.positionMs = Math.max(0, Number(positionMs) || 0);
+      session.positionAt = new Date();
+    }
+    if (playing !== undefined) session.playing = Boolean(playing);
+    if (trackId) session.trackId = trackId;
+    if (latitude !== undefined && longitude !== undefined) {
+      const coords = parseCoordinates(latitude, longitude);
+      session.location = {
+        type: 'Point',
+        coordinates: [coords.longitude, coords.latitude],
+      };
+    }
+    await session.save();
   }
 
-  const { positionMs, playing, latitude, longitude, trackId } = req.body;
-  if (positionMs !== undefined) {
-    session.positionMs = Math.max(0, Number(positionMs) || 0);
-  }
-  if (playing !== undefined) session.playing = Boolean(playing);
-  if (trackId) session.trackId = trackId;
-  if (latitude !== undefined && longitude !== undefined) {
-    const coords = parseCoordinates(latitude, longitude);
-    session.location = {
-      type: 'Point',
-      coordinates: [coords.longitude, coords.latitude],
-    };
-  } else if (
-    session.location &&
-    (!Array.isArray(session.location.coordinates) ||
-      session.location.coordinates.length < 2)
-  ) {
-    session.set('location', undefined);
-  }
-
-  await session.save();
   success(res, { session: session.toPublicObject() });
 });
 
