@@ -12,7 +12,7 @@ import {
   getSongsByIds,
   getTrendingSongs,
 } from './catalogSourcesService.js';
-import { homeLanguages, topEntries } from './tasteService.js';
+import { homeLanguages, rankedLanguages, topEntries } from './tasteService.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SOURCE_TIMEOUT_MS = 4000;
@@ -51,10 +51,10 @@ export const primaryArtistIds = (song) =>
 /** → listener languages in order: Home languages (DNA first), then learned, else Hindi */
 export function listenerLanguages(profile) {
   const home = homeLanguages(profile);
-  // → a language heard once or twice is not a taste yet
-  const top = topEntries(profile, 'languages', 4);
-  const floor = (top[0]?.score ?? 0) * 0.2;
-  const learned = top.filter((l) => l.score >= floor).map((l) => l.id);
+  // → recent listening leads; a language heard once or twice is not a taste yet
+  const top = rankedLanguages(profile).slice(0, 4);
+  const floor = (top[0]?.weight ?? 0) * 0.2;
+  const learned = top.filter((l) => l.weight >= floor).map((l) => l.id);
   const all = [...new Set([...(home.isDefault ? [] : home.languages), ...learned])];
   return all.length ? all : [DEFAULT_LANGUAGE];
 }

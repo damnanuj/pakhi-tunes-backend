@@ -23,6 +23,15 @@ const MAX_HOME_LANGUAGES = 3;
 // → ~10 full listens before listening alone moves Home
 const MIN_LEARNED_LANGUAGE_SCORE = 5;
 const LEARNED_LANGUAGE_FLOOR = 0.2;
+// → recent listening wins fast: the languages of the last 15 full listens (14 days)
+const RECENT_LANGUAGE_PLAYS = 15;
+const RECENT_LANGUAGE_MS = 14 * DAY_MS;
+// → language rank = 75% share of those recent listens + 25% long-term score
+const RECENT_LANGUAGE_WEIGHT = 0.75;
+// → fewer recent listens than this are noise: rank by the long-term score only
+const MIN_RECENT_TO_BLEND = 3;
+// → 6 recent full listens move Home on their own (no waiting for ~10 in total)
+const MIN_RECENT_LANGUAGE_PLAYS = 6;
 
 export const WEIGHTS = {
   pick: 5,
@@ -192,6 +201,44 @@ export function recentSkipIds(profile) {
   );
 }
 
+/** → languages of the latest full listens (14 days, max 15), oldest first */
+function recentLanguageIds(profile) {
+  const now = Date.now();
+  return (profile?.recentLanguages ?? [])
+    .filter((row) => row?.id && now - new Date(row.at).getTime() < RECENT_LANGUAGE_MS)
+    .slice(-RECENT_LANGUAGE_PLAYS)
+    .map((row) => row.id);
+}
+
+/**
+ * Learned languages, best first, with recent listening winning fast:
+ * weight = 75% share of the latest full listens + 25% long-term score (both 0..1).
+ * → [{ id, weight, score, recentPlays }] · recentTotal = full listens counted
+ */
+export function rankedLanguages(profile) {
+  const learned = topEntries(profile, 'languages', 10);
+  const topScore = learned[0]?.score ?? 0;
+  const recent = recentLanguageIds(profile);
+  const counts = new Map();
+  for (const id of recent) counts.set(id, (counts.get(id) ?? 0) + 1);
+
+  const recentWeight = recent.length >= MIN_RECENT_TO_BLEND ? RECENT_LANGUAGE_WEIGHT : 0;
+  const scoreOf = new Map(learned.map((row) => [row.id, row.score]));
+  const ids = new Set([...scoreOf.keys(), ...(recentWeight ? counts.keys() : [])]);
+
+  const rows = [...ids]
+    .map((id) => {
+      const score = scoreOf.get(id) ?? 0;
+      const recentPlays = counts.get(id) ?? 0;
+      const longTerm = topScore > 0 ? score / topScore : 0;
+      const share = recent.length ? recentPlays / recent.length : 0;
+      return { id, weight: (1 - recentWeight) * longTerm + recentWeight * share, score, recentPlays };
+    })
+    .filter((row) => row.weight > 0)
+    .sort((a, b) => b.weight - a.weight);
+  return Object.assign(rows, { recentTotal: recent.length, topScore });
+}
+
 /** → top n entries of a score map, highest first: [{ id, name, score }] */
 export function topEntries(profile, field, n = 10) {
   return Object.entries(profile?.[field] ?? {})
@@ -243,6 +290,16 @@ export async function applyListenSignal(key, signal) {
     language: WEIGHTS.listenLanguage,
     album: WEIGHTS.listenAlbum,
   });
+  const extra = song.language
+    ? {
+        $push: {
+          recentLanguages: {
+            $each: [{ id: song.language, at: new Date() }],
+            $slice: -RECENT_LANGUAGE_PLAYS,
+          },
+        },
+      }
+    : {};
 
   if (signal.sourceType === 'genre' && signal.sourceId) {
     scores.add('genres', signal.sourceId, signal.sourceId, WEIGHTS.listenGenre);
@@ -253,7 +310,7 @@ export async function applyListenSignal(key, signal) {
     addSongScores(scores, song, { artist: WEIGHTS.repeat });
   }
 
-  await writeScores(key, scores.build());
+  await writeScores(key, scores.build(), extra);
 }
 
 /** → one song body or an array (bulk favourite sync) in a single write */
@@ -369,12 +426,16 @@ export function homeLanguages(profile) {
     return { languages: picked.slice(0, MAX_HOME_LANGUAGES), isDefault: false };
   }
 
+  // → listening moves Home after ~10 full listens in total, or 6 recent ones
   const known = new Set(NEW_RELEASE_LANGUAGE_SLUGS);
-  const learned = topEntries(profile, 'languages', 10).filter((l) => known.has(l.id));
-  const topScore = learned[0]?.score ?? 0;
-  if (topScore >= MIN_LEARNED_LANGUAGE_SCORE) {
+  const ranked = rankedLanguages(profile);
+  const learned = ranked.filter((l) => known.has(l.id));
+  const clear =
+    ranked.topScore >= MIN_LEARNED_LANGUAGE_SCORE || ranked.recentTotal >= MIN_RECENT_LANGUAGE_PLAYS;
+  if (clear && learned.length) {
+    const best = learned[0].weight;
     const languages = learned
-      .filter((l) => l.score >= topScore * LEARNED_LANGUAGE_FLOOR)
+      .filter((l) => l.weight >= best * LEARNED_LANGUAGE_FLOOR)
       .slice(0, MAX_HOME_LANGUAGES)
       .map((l) => l.id);
     return { languages, isDefault: false };
@@ -434,10 +495,15 @@ export async function mergeGuestIntoUser(deviceId, userId) {
     }
   }
 
-  const extra = {};
+  const extra = { $push: {} };
   if (guest.recentSkips?.length) {
-    extra.$push = { recentSkips: { $each: guest.recentSkips, $slice: -MAX_SKIPS } };
+    extra.$push.recentSkips = { $each: guest.recentSkips, $slice: -MAX_SKIPS };
   }
+  // → the guest's recent listening keeps steering Home right after login
+  if (guest.recentLanguages?.length) {
+    extra.$push.recentLanguages = { $each: guest.recentLanguages, $slice: -RECENT_LANGUAGE_PLAYS };
+  }
+  if (!Object.keys(extra.$push).length) delete extra.$push;
   await writeScores(userKey, scores.build(), extra);
 
   if (guest.picks?.completedAt) {

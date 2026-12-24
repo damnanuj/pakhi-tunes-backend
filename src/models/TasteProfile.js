@@ -17,6 +17,15 @@ const skipSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// → the language of one full listen, newest last (recent listening outweighs old habits)
+const recentLanguageSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true, trim: true },
+    at: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
 // → a picked item from the taste setup (artist / album / playlist)
 const pickSchema = new mongoose.Schema(
   {
@@ -54,6 +63,7 @@ const tasteProfileSchema = new mongoose.Schema(
     genres: { type: Map, of: scoreSchema, default: {} },
 
     recentSkips: { type: [skipSchema], default: [] },
+    recentLanguages: { type: [recentLanguageSchema], default: [] },
     lastDecayAt: { type: Date, default: Date.now },
   },
   { timestamps: true }
