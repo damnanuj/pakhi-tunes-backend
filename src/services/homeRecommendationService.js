@@ -8,6 +8,7 @@ import {
   getFeaturedPlaylists,
   getNewSongs,
   getSongsByIds,
+  getTrendingSongs,
 } from './catalogSourcesService.js';
 import {
   listenerLanguages,
@@ -365,7 +366,7 @@ export async function getNewFromArtists(key, limit = 12) {
 }
 
 // ---------------------------------------------------------------------------
-// Trending playlists
+// Trending playlists and songs
 // ---------------------------------------------------------------------------
 
 // → no DNA and no clear listening yet: a mixed row, Hindi leading
@@ -379,7 +380,7 @@ const TRENDING_ARTIST_COUNT = 8;
 
 const normalise = (text) => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-/** → languages for the row, the listener's own first */
+/** → languages for the trending rows, the listener's own first */
 function trendingLanguages(profile) {
   // → no taste yet → ['hindi'] → hindi, punjabi, english
   const own = listenerLanguages(profile).slice(0, TRENDING_MAX_LANGUAGES);
@@ -441,4 +442,30 @@ export async function getTrendingPlaylists(key, limit = 12, { language = null } 
       language,
     }));
   return { languages, supportedLanguages: NEW_RELEASE_LANGUAGE_SLUGS, results };
+}
+
+const TRENDING_CHART_SIZE = 50;
+
+/**
+ * "Trending songs": the Top 50 chart of each of the listener's languages,
+ * blended (first language ~60%), chart order kept inside each language.
+ * `language` → that one chart only (See all's language tabs).
+ * → { languages, supportedLanguages, results: [song] } · the rank is the position in results
+ */
+export async function getTrendingSongsList(key, limit = 10, { language = null } = {}) {
+  const languages = language ? [language] : trendingLanguages(key ? await getTasteProfile(key) : null);
+
+  const charts = await Promise.all(
+    languages.map(async (lang) => {
+      const songs = (await withTimeout(getTrendingSongs(lang, TRENDING_CHART_SIZE), LOOKUP_TIMEOUT_MS, [])) ?? [];
+      // → a language without its own chart gets a general, mostly Hindi one: keep only its songs
+      return songs.filter((song) => !song.language || song.language.toLowerCase() === lang);
+    })
+  );
+
+  return {
+    languages,
+    supportedLanguages: NEW_RELEASE_LANGUAGE_SLUGS,
+    results: blendLists(charts).slice(0, limit),
+  };
 }

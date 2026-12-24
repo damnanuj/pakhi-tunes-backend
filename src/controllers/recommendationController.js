@@ -5,6 +5,7 @@ import {
   getBecauseYouListened,
   getNewFromArtists,
   getTrendingPlaylists,
+  getTrendingSongsList,
   trendingLanguageOf,
 } from '../services/homeRecommendationService.js';
 import { getUpNext } from '../services/recommendationService.js';
@@ -19,9 +20,19 @@ const MAX_HOME_ROW_LIMIT = 20;
 
 // → the Trending playlists See all screen asks for every playlist at once
 const MAX_TRENDING_PLAYLISTS_LIMIT = 200;
+// → one chart holds 50 songs
+const MAX_TRENDING_SONGS_LIMIT = 50;
 
 const homeRowLimit = (value, max = MAX_HOME_ROW_LIMIT) =>
   Math.min(max, Math.max(1, parseInt(value, 10) || HOME_ROW_LIMIT));
+
+/** → ?language=tamil as a supported slug, null when not asked for */
+function trendingLanguageParam(req) {
+  if (!req.query.language) return null;
+  const language = trendingLanguageOf(req.query.language);
+  if (!language) throw new AppError('Unsupported language', 400);
+  return language;
+}
 
 function parseExclude(input) {
   return String(input ?? '')
@@ -62,12 +73,21 @@ export const getNewFromArtistsReleases = asyncHandler(async (req, res) => {
 // → Home "Trending playlists" (row and See all): trending playlists blended from the listener's languages
 // → ?language=tamil → that language only (See all tabs beyond the listener's own)
 export const getTrendingPlaylistsList = asyncHandler(async (req, res) => {
-  const language = req.query.language ? trendingLanguageOf(req.query.language) : null;
-  if (req.query.language && !language) throw new AppError('Unsupported language', 400);
   const data = await getTrendingPlaylists(
     listenerKeyFromRequest(req),
     homeRowLimit(req.query.limit, MAX_TRENDING_PLAYLISTS_LIMIT),
-    { language }
+    { language: trendingLanguageParam(req) }
+  );
+  success(res, data);
+});
+
+// → Home "Trending songs" (row and See all): the charts of the listener's languages, blended
+// → ?language=tamil → that language's chart only (See all tabs)
+export const getTrendingSongs = asyncHandler(async (req, res) => {
+  const data = await getTrendingSongsList(
+    listenerKeyFromRequest(req),
+    homeRowLimit(req.query.limit, MAX_TRENDING_SONGS_LIMIT),
+    { language: trendingLanguageParam(req) }
   );
   success(res, data);
 });

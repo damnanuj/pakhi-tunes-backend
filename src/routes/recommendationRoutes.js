@@ -3,6 +3,7 @@ import {
   getBecauseYouListenedSongs,
   getNewFromArtistsReleases,
   getTrendingPlaylistsList,
+  getTrendingSongs,
   getUpNextSongs,
 } from '../controllers/recommendationController.js';
 import { optionalAuth } from '../middlewares/auth.js';
@@ -20,5 +21,7 @@ router.get('/because-you-listened', optionalAuth, getBecauseYouListenedSongs);
 router.get('/new-from-artists', optionalAuth, getNewFromArtistsReleases);
 // → Home row: trending playlists blended from the listener's languages
 router.get('/trending-playlists', optionalAuth, getTrendingPlaylistsList);
+// → Home row: trending songs from the charts of the listener's languages
+router.get('/trending-songs', optionalAuth, getTrendingSongs);
 
 export default router;
