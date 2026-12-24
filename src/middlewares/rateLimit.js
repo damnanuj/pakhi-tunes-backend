@@ -355,6 +355,7 @@ export const routeLimits = [
   ['/users', [limiters.userRead, limiters.userWrite]],
   ['/favorites', [limiters.userRead, limiters.userWrite]],
   ['/history', [limiters.userRead, limiters.userWrite]],
+  ['/recents', [limiters.userRead, limiters.userWrite]],
   ['/playlists', [limiters.userRead, limiters.userWrite]],
   ['/sessions/nearby', [limiters.nearby]],
   ['/sessions', [limiters.sessionsRead, limiters.sessionPosition, limiters.sessionsWrite]],
