@@ -144,7 +144,7 @@ async function fetchAllSongSuggestions(baseUrl, songId) {
 }
 
 /**
- * Fetch radio / recommendation songs for a seed track via JioSaavn webradio.
+ * Fetch radio / recommendation songs for a seed track from the source radio.
  * Always fetches up to MAX_LIMIT per song, then slices by offset/limit.
  * @returns {Promise<{ songs: object[], total: number }>}
  */

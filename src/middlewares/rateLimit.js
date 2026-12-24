@@ -244,7 +244,7 @@ export const limiters = {
     methods: ['GET'],
   }),
   // Short burst cap on top of the per-minute limit. The home screen sends
-  // about five catalog calls at once, so 20 per 5 seconds leaves headroom.
+  // about nine catalog calls at once, so 20 per 5 seconds leaves headroom.
   catalogBurst: createLimiter({
     windowMs: 5_000,
     limit: 20,
@@ -355,6 +355,7 @@ export const routeLimits = [
   ['/users', [limiters.userRead, limiters.userWrite]],
   ['/favorites', [limiters.userRead, limiters.userWrite]],
   ['/history', [limiters.userRead, limiters.userWrite]],
+  ['/recents', [limiters.userRead, limiters.userWrite]],
   ['/playlists', [limiters.userRead, limiters.userWrite]],
   ['/sessions/nearby', [limiters.nearby]],
   ['/sessions', [limiters.sessionsRead, limiters.sessionPosition, limiters.sessionsWrite]],
@@ -364,6 +365,9 @@ export const routeLimits = [
   ['/genres', [limiters.catalogBurst, limiters.catalogRead]],
   ['/new-releases', [limiters.catalogBurst, limiters.catalogRead]],
   ['/catalog-playlists', [limiters.catalogBurst, limiters.catalogRead]],
+  ['/taste', [limiters.catalogBurst, limiters.catalogRead, limiters.userWrite]],
+  ['/recommendations', [limiters.catalogBurst, limiters.catalogRead]],
+  ['/mixes', [limiters.catalogBurst, limiters.catalogRead]],
   ['/app-config', [limiters.publicRead, limiters.adminWrite]],
   ['/app-releases', [limiters.publicRead, limiters.adminWrite]],
   ['/apps', [limiters.appsRead, limiters.appReviewCreate, limiters.appDownloadCount]],

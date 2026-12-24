@@ -2,6 +2,9 @@ import User from '../models/User.js';
 import Favorite from '../models/Favorite.js';
 import PlayHistory from '../models/PlayHistory.js';
 import ListeningDaily from '../models/ListeningDaily.js';
+import Mix from '../models/Mix.js';
+import RecentContext from '../models/RecentContext.js';
+import TasteProfile from '../models/TasteProfile.js';
 import { terminateSessionsByHost } from '../services/sessionLifecycleService.js';
 import { success, successPaginated } from '../utils/apiResponse.js';
 import { AppError } from '../utils/AppError.js';
@@ -140,11 +143,15 @@ export const deleteUserAdmin = asyncHandler(async (req, res) => {
   }
 
   const userId = user._id;
+  const listener = { listenerType: 'user', listenerId: userId.toString() };
 
   await Promise.all([
     Favorite.deleteMany({ userId }),
     PlayHistory.deleteMany({ userId }),
-    ListeningDaily.deleteMany({ listenerType: 'user', listenerId: userId.toString() }),
+    ListeningDaily.deleteMany(listener),
+    TasteProfile.deleteOne(listener),
+    Mix.deleteOne(listener),
+    RecentContext.deleteOne({ userId }),
     terminateSessionsByHost(userId, { source: 'user-deleted' }),
     User.deleteOne({ _id: userId }),
   ]);

@@ -3,6 +3,7 @@ import Playlist from '../models/Playlist.js';
 import { success, successPaginated } from '../utils/apiResponse.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { applyPlaylistAdd, applySafely, listenerKeyFrom } from '../services/tasteService.js';
 
 const DEFAULT_LIMIT = 20;
 const DEFAULT_OFFSET = 0;
@@ -139,6 +140,7 @@ export const addSongToPlaylist = asyncHandler(async (req, res) => {
   if (!alreadyExists) {
     playlist.songs.push({ ...payload, addedAt: new Date() });
     await playlist.save();
+    await applySafely(() => applyPlaylistAdd(listenerKeyFrom({ userId: req.user.id }), req.body));
   }
 
   success(res, {
@@ -222,6 +224,11 @@ export const addSongToPlaylists = asyncHandler(async (req, res) => {
       added += 1;
     })
   );
+
+  // → one taste bump per song, however many playlists it went into
+  if (added > 0) {
+    await applySafely(() => applyPlaylistAdd(listenerKeyFrom({ userId: req.user.id }), req.body));
+  }
 
   success(res, {
     added,

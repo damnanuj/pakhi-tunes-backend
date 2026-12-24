@@ -101,6 +101,35 @@ export async function fetchSongByToken(baseUrl, idOrTokenOrUrl) {
   return null;
 }
 
+const DETAILS_BATCH = 50;
+
+/** → many songs by catalog id, in batches of 50. Missing ids are left out. */
+export async function fetchSongsByIds(baseUrl, ids) {
+  const unique = [...new Set((ids ?? []).map((id) => String(id).trim()).filter(Boolean))];
+  if (!baseUrl || !unique.length) return [];
+
+  const songs = [];
+  for (let i = 0; i < unique.length; i += DETAILS_BATCH) {
+    const pids = unique.slice(i, i + DETAILS_BATCH).join(',');
+    try {
+      const url = buildApiUrl(baseUrl, 'song.getDetails', { pids });
+      const { data } = await axios.get(url, {
+        headers: { 'User-Agent': UA },
+        timeout: 15000,
+      });
+      const detailed = data?.songs ?? data;
+      const arr = Array.isArray(detailed) ? detailed : typeof detailed === 'object' ? Object.values(detailed ?? {}) : [];
+      for (const raw of arr) {
+        const song = raw?.id ? formatSong(raw, baseUrl) : null;
+        if (song) songs.push(song);
+      }
+    } catch {
+      // → one failed batch should not sink the rest
+    }
+  }
+  return songs;
+}
+
 async function fetchSongByPageUrl(pageUrl, baseUrl) {
   try {
     const { data: html } = await axios.get(pageUrl, {
