@@ -107,11 +107,20 @@ const activeSessionSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+/** How long a room waits for a host who lost the connection. */
+export const HOST_REJOIN_WINDOW_MS = 3 * 60 * 1000;
+
 /** How far ahead of "now" session safety-net expiry is pushed on activity. */
 export const SESSION_EXPIRES_IN_MS = 6 * 60 * 60 * 1000;
 
 export function sessionExpiryDate(from = Date.now()) {
   return new Date(from + SESSION_EXPIRES_IN_MS);
+}
+
+/** Time left before the room closes, or null while the host is connected. */
+function closesInMs({ hostConnected, hostLastSeenAt }) {
+  if (hostConnected || !hostLastSeenAt) return null;
+  return Math.max(0, hostLastSeenAt.getTime() + HOST_REJOIN_WINDOW_MS - Date.now());
 }
 
 function hasValidCoordinates(location) {
@@ -230,6 +239,7 @@ activeSessionSchema.methods.toPublicObject = function toPublicObject() {
     roomCode: this.roomCode ?? null,
     hostConnected: Boolean(this.hostConnected),
     hostLastSeenAt: this.hostLastSeenAt?.toISOString?.() ?? null,
+    closesInMs: closesInMs(this),
     location: hasValidCoordinates(this.location) ? this.location : undefined,
     updatedAt: this.updatedAt,
   };

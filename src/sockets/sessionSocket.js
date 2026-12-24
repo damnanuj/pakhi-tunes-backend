@@ -1,5 +1,9 @@
 import ActiveSession from '../models/ActiveSession.js';
-import { markHostDisconnected, setSessionIo } from '../services/sessionLifecycleService.js';
+import {
+  isStillInRoom,
+  markHostDisconnected,
+  setSessionIo,
+} from '../services/sessionLifecycleService.js';
 import { verifyToken } from '../utils/jwt.js';
 import { registerHostEvents } from './hostEvents.js';
 import { registerListenerEvents, removeListenerFromSession } from './listenerEvents.js';
@@ -23,16 +27,11 @@ function authenticate(socket, next) {
 
 async function handleDisconnect(io, socket) {
   const { role, sessionId } = socket.data;
-  if (!sessionId) return;
+  if (!sessionId || isStillInRoom(socket)) return;
 
   if (role === 'host') {
-    // Soft disconnect: keep the room alive through brief network/app
-    // background blips. Sweeper ends it if host never returns.
-    await markHostDisconnected(sessionId, { excludingSocketId: socket.id });
-    return;
-  }
-
-  if (role === 'listener') {
+    await markHostDisconnected(sessionId);
+  } else {
     const session = await ActiveSession.findById(sessionId);
     await removeListenerFromSession(io, session, socket.user.id);
   }
