@@ -127,7 +127,12 @@ export function roomSnapshot(session) {
   const now = Date.now();
   let { positionMs } = playback;
   if (playback.playing) positionMs += now - playback.positionAt;
-  if (playback.trackDuration > 0) positionMs = Math.min(positionMs, playback.trackDuration);
+  if (playback.trackDuration > 0) {
+    positionMs =
+      playback.repeatMode === 'one'
+        ? positionMs % playback.trackDuration
+        : Math.min(positionMs, playback.trackDuration);
+  }
 
   return {
     ...session.toPublicObject(),

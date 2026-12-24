@@ -11,6 +11,7 @@ const DEFAULT_RADIUS_METERS = 500;
 const MAX_RADIUS_METERS = 5000;
 const ROOM_CODE_ATTEMPTS = 5;
 const DUPLICATE_KEY = 11000;
+const NEARBY_FRESH_MS = 15_000;
 
 function parseCoordinates(lat, lng) {
   const latitude = parseFloat(lat);
@@ -178,6 +179,8 @@ export const getNearbySessions = asyncHandler(async (req, res) => {
         query: {
           hostId: { $ne: new mongoose.Types.ObjectId(req.user.id) },
           visibility: { $ne: 'private' },
+          // → a host's app reports every few seconds; older means it stopped
+          updatedAt: { $gte: new Date(Date.now() - NEARBY_FRESH_MS) },
           'location.coordinates.0': { $exists: true },
         },
       },
