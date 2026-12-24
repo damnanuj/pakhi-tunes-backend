@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { scrapeTopArtists } from './topArtistsScraper.js';
 import { formatSong } from '../utils/songFormatter.js';
+import { isPlaceholderImage } from './catalogScraperShared.js';
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -16,7 +17,7 @@ function formatArtist(data) {
 
   const imageArr = data.image ?? [];
   const images = (Array.isArray(imageArr) ? imageArr : [imageArr])
-    .filter(Boolean)
+    .filter((url) => url && !isPlaceholderImage(url))
     .map((url) => {
       const u = typeof url === 'string' ? url : '';
       const q = u.includes('150x150') ? '150x150' : u.includes('50x50') ? '50x50' : '500x500';
@@ -87,6 +88,11 @@ async function fetchArtistPageDetails(baseUrl, artistId) {
 
   const songs = data?.topSongs ?? [];
   const artist = formatArtist(data);
+  // → no photo of the artist → the cover of their top song
+  const cover = songs[0]?.image;
+  if (artist && !artist.image.length && typeof cover === 'string') {
+    artist.image = [{ quality: '500x500', url: cover.replace(/150x150|50x50/, '500x500') }];
+  }
 
   let total = 0;
   try {
