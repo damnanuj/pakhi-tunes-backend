@@ -21,7 +21,7 @@ import {
 import { getUpNext } from './recommendationService.js';
 import { NEW_RELEASE_LANGUAGE_SLUGS } from '../scrapers/newReleasesScraper.js';
 import { blendLists } from '../utils/languageBlend.js';
-import { getTasteProfile, topEntries } from './tasteService.js';
+import { activeGuestMix, getTasteProfile, topEntries } from './tasteService.js';
 
 /**
  * Personal Home rows built on top of the Up Next engine and the catalog cache.
@@ -137,6 +137,8 @@ async function listenerArtists(key, profile) {
     artists.set(String(id), { id: String(id), name: name || current?.name || '', affinity });
   };
 
+  // → added first, so a long list of DNA artists never pushes out the ones from before login
+  for (const artist of activeGuestMix(profile).artists) add(artist.id, artist.name, 1);
   for (const artist of profile?.picks?.artists ?? []) add(artist.id, artist.name, 1);
 
   const learned = topEntries(profile, 'artists', 10);

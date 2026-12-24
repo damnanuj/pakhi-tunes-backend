@@ -36,6 +36,31 @@ const pickSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// → a song played as a guest before logging in (same fields as ListeningDaily)
+const guestPlaySchema = new mongoose.Schema(
+  {
+    songId: { type: String, required: true, trim: true },
+    title: { type: String, default: '' },
+    artist: { type: String, default: '' },
+    artworkUrl: { type: String, default: '' },
+    durationSec: { type: Number, default: 0 },
+    listenedMs: { type: Number, default: 0 },
+    lastPlayedAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
+// → what the listener brought along from guest mode, mixed into Home after the login
+const guestMixSchema = new mongoose.Schema(
+  {
+    at: { type: Date, default: Date.now },
+    languages: { type: [String], default: [] },
+    artists: { type: [pickSchema], default: [] },
+    plays: { type: [guestPlaySchema], default: [] },
+  },
+  { _id: false }
+);
+
 /**
  * What one listener likes. Same listener keys as ListeningDaily:
  * user → listenerId = userId, guest → listenerId = deviceId.
@@ -64,6 +89,7 @@ const tasteProfileSchema = new mongoose.Schema(
 
     recentSkips: { type: [skipSchema], default: [] },
     recentLanguages: { type: [recentLanguageSchema], default: [] },
+    guestMix: { type: guestMixSchema, default: null },
     lastDecayAt: { type: Date, default: Date.now },
   },
   { timestamps: true }

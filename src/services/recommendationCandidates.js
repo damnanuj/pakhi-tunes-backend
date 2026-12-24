@@ -1,5 +1,6 @@
 import { getGenreBySlug } from '../config/genreConfig.js';
 import ListeningDaily, { LEGACY_GUEST_SONG_ID } from '../models/ListeningDaily.js';
+import TasteProfile from '../models/TasteProfile.js';
 import UserSongStats from '../models/UserSongStats.js';
 import { getIstDayKey } from '../utils/istDayKey.js';
 import { DEFAULT_LANGUAGE } from '../utils/languageBlend.js';
@@ -13,12 +14,13 @@ import {
   getSongsByIds,
   getTrendingSongs,
 } from './catalogSourcesService.js';
-import { homeLanguages, rankedLanguages, topEntries } from './tasteService.js';
+import { activeGuestMix, homeLanguages, mixInGuest, rankedLanguages, topEntries } from './tasteService.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SOURCE_TIMEOUT_MS = 4000;
 // → a play counts as "listened" after 30s (unlocks mixes, seeds them)
 export const MIN_LISTEN_MS = 30 * 1000;
+const GUEST_PLAY_MS = 14 * DAY_MS;
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -59,22 +61,35 @@ export function listenerLanguages(profile) {
   return all.length ? all : [DEFAULT_LANGUAGE];
 }
 
+/** → what a user played as a guest before logging in (kept 14 days), newest first */
+async function guestPlays(key) {
+  if (key?.listenerType !== 'user') return [];
+  const profile = await TasteProfile.findOne(key).select({ guestMix: 1 }).lean();
+  return activeGuestMix(profile).plays.filter(
+    (play) => Date.now() - new Date(play.lastPlayedAt).getTime() < GUEST_PLAY_MS
+  );
+}
+
 /** → song ids this listener played in the last `days` days */
 export async function recentlyPlayedIds(key, days = 3) {
   if (!key) return new Set();
   const fromKey = getIstDayKey(new Date(Date.now() - (days - 1) * DAY_MS));
-  const rows = await ListeningDaily.find({
-    listenerType: key.listenerType,
-    listenerId: key.listenerId,
-    dayKey: { $gte: fromKey },
-  })
-    .select({ songId: 1 })
-    .lean();
-  return new Set(rows.map((row) => row.songId));
+  const [rows, asGuest] = await Promise.all([
+    ListeningDaily.find({
+      listenerType: key.listenerType,
+      listenerId: key.listenerId,
+      dayKey: { $gte: fromKey },
+    })
+      .select({ songId: 1 })
+      .lean(),
+    guestPlays(key),
+  ]);
+  const heardAsGuest = asGuest.filter((play) => getIstDayKey(new Date(play.lastPlayedAt)) >= fromKey);
+  return new Set([...rows, ...heardAsGuest].map((row) => row.songId));
 }
 
 /** → filter: songs listened to for 30s+ in the last 14 days, `excludeIds` left out */
-const recentListens = (key, excludeIds = []) => ({
+export const recentListens = (key, excludeIds = []) => ({
   listenerType: key.listenerType,
   listenerId: key.listenerId,
   dayKey: { $gte: getIstDayKey(new Date(Date.now() - 13 * DAY_MS)) },
@@ -84,19 +99,25 @@ const recentListens = (key, excludeIds = []) => ({
 
 /**
  * → latest songs listened to for 30s+ (last 14 days), newest first.
+ * After a login about a third of them are the songs played as a guest.
  * { songIds, lastPlayAt } · no songIds = nothing listened yet.
  */
 export async function recentPlays(key, limit = 5) {
   if (!key) return { songIds: [], lastPlayAt: null };
-  const rows = await ListeningDaily.find(recentListens(key))
-    .sort({ lastPlayedAt: -1 })
-    .limit(limit * 3)
-    .select({ songId: 1, lastPlayedAt: 1 })
-    .lean();
+  const [rows, asGuest] = await Promise.all([
+    ListeningDaily.find(recentListens(key))
+      .sort({ lastPlayedAt: -1 })
+      .limit(limit * 3)
+      .select({ songId: 1, lastPlayedAt: 1 })
+      .lean(),
+    guestPlays(key),
+  ]);
 
   // → same song on several days → once
-  const songIds = [...new Set(rows.map((row) => row.songId))].slice(0, limit);
-  return { songIds, lastPlayAt: rows[0]?.lastPlayedAt ?? null };
+  const own = [...new Set(rows.map((row) => row.songId))];
+  const songIds = mixInGuest(own, asGuest.map((play) => play.songId)).slice(0, limit);
+  const lastPlays = [rows[0], asGuest[0]].filter(Boolean).map((row) => new Date(row.lastPlayedAt));
+  return { songIds, lastPlayAt: lastPlays.length ? new Date(Math.max(...lastPlays)) : null };
 }
 
 /**
@@ -119,15 +140,22 @@ const STRONG_LISTEN_SHARE = 0.6;
 /**
  * → the song to build "Because you listened to" around:
  * the latest song really listened to (last 14 days), else the latest 30s+ play.
+ * Plays from before the login (as a guest) count too.
  * { songId, title, artist, artworkUrl } or null when nothing was played yet.
  */
 export async function pickSeedPlay(key) {
   if (!key) return null;
-  const rows = await ListeningDaily.find(recentListens(key))
-    .sort({ lastPlayedAt: -1 })
-    .limit(30)
-    .select({ songId: 1, title: 1, artist: 1, artworkUrl: 1, durationSec: 1, listenedMs: 1 })
-    .lean();
+  const [own, asGuest] = await Promise.all([
+    ListeningDaily.find(recentListens(key))
+      .sort({ lastPlayedAt: -1 })
+      .limit(30)
+      .select({ songId: 1, title: 1, artist: 1, artworkUrl: 1, durationSec: 1, listenedMs: 1, lastPlayedAt: 1 })
+      .lean(),
+    guestPlays(key),
+  ]);
+  const rows = asGuest.length
+    ? [...own, ...asGuest].sort((a, b) => new Date(b.lastPlayedAt) - new Date(a.lastPlayedAt))
+    : own;
 
   const isStrong = (row) =>
     row.listenedMs >= Math.max(STRONG_LISTEN_MS, (row.durationSec ?? 0) * 1000 * STRONG_LISTEN_SHARE);

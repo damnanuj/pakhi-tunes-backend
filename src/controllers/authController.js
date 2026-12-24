@@ -4,7 +4,8 @@ import { AppError } from "../utils/AppError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { signToken } from "../utils/jwt.js";
 import { convertGuestToUser } from "../services/guestService.js";
-import { applySafely, mergeGuestIntoUser } from "../services/tasteService.js";
+import { mergeGuestIntoUser } from "../services/guestMergeService.js";
+import { applySafely } from "../services/tasteService.js";
 import {
   clearAccountLockout,
   recordLoginFailure,
@@ -54,7 +55,7 @@ async function handleGuestConversion(req, user) {
   const deviceId = req.body.deviceId ?? req.body.guestId;
   if (!deviceId) return;
   await convertGuestToUser(deviceId, user._id);
-  // → guest taste follows the listener into their account
+  // → what they liked and played as a guest follows them into the account
   await applySafely(() => mergeGuestIntoUser(deviceId, user._id));
 }
 

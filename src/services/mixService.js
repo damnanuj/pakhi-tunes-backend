@@ -18,7 +18,7 @@ import {
 } from './recommendationCandidates.js';
 import { createScorer, rankPool } from './recommendationService.js';
 import { getLanguageArtists } from './tasteOptionsService.js';
-import { getTasteProfile, recentSkipIds, topEntries } from './tasteService.js';
+import { activeGuestMix, getTasteProfile, mixInGuest, recentSkipIds, topEntries } from './tasteService.js';
 
 export const MIX_COUNT = 3;
 export const MIX_SIZE = 20;
@@ -44,14 +44,16 @@ const LOCKED = { isLocked: true, builtAt: null, mixes: [] };
 // Pool
 // ---------------------------------------------------------------------------
 
-/** → favourite artist ids (DNA first); thin profiles borrow the language's top artists */
+/** → favourite artist ids (DNA first, a third from before login as a guest); thin profiles borrow the language's top artists */
 async function favouriteArtistIds(profile, language) {
-  const own = [
+  const liked = [
     ...new Set([
       ...(profile?.picks?.artists ?? []).map((a) => a.id),
       ...topEntries(profile, 'artists', 8).map((a) => a.id),
     ]),
   ];
+  const fromGuest = activeGuestMix(profile).artists.map((a) => a.id);
+  const own = mixInGuest(liked.filter((id) => !fromGuest.includes(id)), fromGuest);
   if (own.length >= MIN_OWN_ARTISTS) return own;
   const popular = (await getLanguageArtists(language)).slice(0, 8).map((a) => a.id);
   return [...new Set([...own, ...popular])];

@@ -21,6 +21,8 @@ const guestSchema = new mongoose.Schema(
       default: null,
     },
     convertedAt: { type: Date, default: null },
+    /** Last time this device's guest taste moved into an account */
+    tasteMergedAt: { type: Date, default: null },
     lastActiveAt: { type: Date, default: Date.now, index: true },
     totalListenedMs: { type: Number, default: 0, min: 0 },
   },

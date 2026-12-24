@@ -10,9 +10,9 @@ const DECAY_PER_DAY = 0.97;
 const DROP_BELOW = 0.05;
 const MAX_DECAY_ATTEMPTS = 3;
 const MAX_ENTRIES = { languages: 40, artists: 300, albums: 300, genres: 40 };
-const SCORE_FIELDS = Object.keys(MAX_ENTRIES);
+export const SCORE_FIELDS = Object.keys(MAX_ENTRIES);
 
-const MAX_SKIPS = 200;
+export const MAX_SKIPS = 200;
 const SKIP_MEMORY_MS = 14 * DAY_MS;
 const SKIP_WINDOW_MS = 30 * 1000;
 const COMPLETE_RATIO = 0.7;
@@ -25,7 +25,7 @@ const MAX_HOME_LANGUAGES = 3;
 const MIN_LEARNED_LANGUAGE_SCORE = 5;
 const LEARNED_LANGUAGE_FLOOR = 0.2;
 // → recent listening wins fast: the languages of the last 15 full listens (14 days)
-const RECENT_LANGUAGE_PLAYS = 15;
+export const RECENT_LANGUAGE_PLAYS = 15;
 const RECENT_LANGUAGE_MS = 14 * DAY_MS;
 // → language rank = 75% share of those recent listens + 25% long-term score
 const RECENT_LANGUAGE_WEIGHT = 0.75;
@@ -33,6 +33,8 @@ const RECENT_LANGUAGE_WEIGHT = 0.75;
 const MIN_RECENT_TO_BLEND = 3;
 // → 6 recent full listens move Home on their own (no waiting for ~10 in total)
 const MIN_RECENT_LANGUAGE_PLAYS = 6;
+// → what a guest brought along at login is mixed into Home for this long
+const GUEST_MIX_MS = 14 * DAY_MS;
 
 export const WEIGHTS = {
   pick: 5,
@@ -90,7 +92,7 @@ export function normalizeTasteSong(body = {}) {
 // ---------------------------------------------------------------------------
 
 /** → collects $inc / $set paths for one update */
-function createScoreUpdate() {
+export function createScoreUpdate() {
   const $inc = {};
   const $set = {};
   return {
@@ -136,7 +138,7 @@ function mergeUpdates(...updates) {
   return merged;
 }
 
-async function writeScores(key, update, extra = {}) {
+export async function writeScores(key, update, extra = {}) {
   const merged = mergeUpdates(update, extra);
   if (!Object.keys(merged).length) return;
   await decayBeforeWrite(key);
@@ -231,13 +233,37 @@ export function recentSkipIds(profile) {
   );
 }
 
-/** → languages of the latest full listens (14 days, max 15), oldest first */
-function recentLanguageIds(profile) {
+/** → languages of the latest full listens (14 days, max 15), oldest first: [{ id, at }] */
+export function recentLanguageRows(profile) {
   const now = Date.now();
   return (profile?.recentLanguages ?? [])
     .filter((row) => row?.id && now - new Date(row.at).getTime() < RECENT_LANGUAGE_MS)
-    .slice(-RECENT_LANGUAGE_PLAYS)
-    .map((row) => row.id);
+    .slice(-RECENT_LANGUAGE_PLAYS);
+}
+
+/**
+ * What the listener did as a guest before logging in, for the 14 days after it.
+ * → { languages, artists, plays } · all empty when there is nothing (left)
+ */
+export function activeGuestMix(profile) {
+  const mix = profile?.guestMix;
+  if (!mix?.at || Date.now() - new Date(mix.at).getTime() >= GUEST_MIX_MS) {
+    return { languages: [], artists: [], plays: [] };
+  }
+  return { languages: mix.languages ?? [], artists: mix.artists ?? [], plays: mix.plays ?? [] };
+}
+
+/** → about a third from the guest: own, guest, own, own, guest, own... · either list fills up for the other */
+export function mixInGuest(own, guest) {
+  const guestQueue = guest.filter((item) => !own.includes(item));
+  const ownQueue = [...own];
+  const out = [];
+  while (ownQueue.length || guestQueue.length) {
+    const guestTurn = out.length % 3 === 1;
+    const queue = (guestTurn && guestQueue.length) || !ownQueue.length ? guestQueue : ownQueue;
+    out.push(queue.shift());
+  }
+  return out;
 }
 
 /**
@@ -248,7 +274,7 @@ function recentLanguageIds(profile) {
 export function rankedLanguages(profile) {
   const learned = topEntries(profile, 'languages', 10);
   const topScore = learned[0]?.score ?? 0;
-  const recent = recentLanguageIds(profile);
+  const recent = recentLanguageRows(profile).map((row) => row.id);
   const counts = new Map();
   for (const id of recent) counts.set(id, (counts.get(id) ?? 0) + 1);
 
@@ -439,14 +465,32 @@ export async function saveTastePicks(key, picks, { status, playlistArtists } = {
     $set['picks.skippedAt'] = new Date();
   }
 
+  // → languages just chosen by hand: the guest's no longer mix in
+  if (status === 'completed' && picks.languages && profile?.guestMix?.languages?.length) {
+    $set['guestMix.languages'] = [];
+  }
+
   scores.limitRemovals(profile);
   await writeScores(key, scores.build(), { $set });
   return getTasteProfile(key);
 }
 
+/** → the guest's first new language goes second: the account keeps the lead, the guest is heard */
+function withGuestLanguage(languages, profile, ranked) {
+  const guest = profile?.guestMix?.languages ?? [];
+  const extra = guest.find((language) => !languages.includes(language));
+  if (!extra) return languages;
+  // → after the first 14 days it stays only while the listener keeps playing it
+  const best = ranked[0]?.weight ?? 0;
+  const weight = ranked.find((row) => row.id === extra)?.weight ?? 0;
+  const isAlive = activeGuestMix(profile).languages.length > 0 || (best > 0 && weight >= best * LEARNED_LANGUAGE_FLOOR);
+  return isAlive ? [languages[0], extra, ...languages.slice(1)].slice(0, MAX_HOME_LANGUAGES) : languages;
+}
+
 /**
  * Languages that drive Home, in order (first one leads).
  * → DNA picks · else clear listening · else Hindi (isDefault → today's Home)
+ * → a language from before login (as a guest) is mixed in second
  * A skipped setup that kept the untouched ['hindi'] draft is not a pick.
  */
 export function homeLanguages(profile) {
@@ -454,13 +498,16 @@ export function homeLanguages(profile) {
   const picked = picks.languages ?? [];
   const untouchedSkip =
     !picks.completedAt && picked.length === 1 && picked[0] === DEFAULT_LANGUAGE;
+  const ranked = rankedLanguages(profile);
   if (picked.length && !untouchedSkip) {
-    return { languages: picked.slice(0, MAX_HOME_LANGUAGES), isDefault: false };
+    return {
+      languages: withGuestLanguage(picked.slice(0, MAX_HOME_LANGUAGES), profile, ranked),
+      isDefault: false,
+    };
   }
 
   // → listening moves Home after ~10 full listens in total, or 6 recent ones
   const known = new Set(NEW_RELEASE_LANGUAGE_SLUGS);
-  const ranked = rankedLanguages(profile);
   const learned = ranked.filter((l) => known.has(l.id));
   const clear =
     ranked.topScore >= MIN_LEARNED_LANGUAGE_SCORE || ranked.recentTotal >= MIN_RECENT_LANGUAGE_PLAYS;
@@ -470,7 +517,7 @@ export function homeLanguages(profile) {
       .filter((l) => l.weight >= best * LEARNED_LANGUAGE_FLOOR)
       .slice(0, MAX_HOME_LANGUAGES)
       .map((l) => l.id);
-    return { languages, isDefault: false };
+    return { languages: withGuestLanguage(languages, profile, ranked), isDefault: false };
   }
 
   return { languages: [DEFAULT_LANGUAGE], isDefault: true };
@@ -506,54 +553,4 @@ export function applySafely(task) {
   return Promise.resolve()
     .then(task)
     .catch((error) => console.error('[taste] update failed:', error?.message ?? error));
-}
-
-async function addGuestScores(guest, userKey) {
-  const scores = createScoreUpdate();
-  for (const field of SCORE_FIELDS) {
-    for (const [id, row] of Object.entries(guest[field] ?? {})) {
-      scores.add(field, id, row?.name, row?.score ?? 0);
-    }
-  }
-
-  const $push = {};
-  if (guest.recentSkips?.length) {
-    $push.recentSkips = { $each: guest.recentSkips, $slice: -MAX_SKIPS };
-  }
-  // → the guest's recent listening keeps steering Home right after login
-  if (guest.recentLanguages?.length) {
-    $push.recentLanguages = { $each: guest.recentLanguages, $slice: -RECENT_LANGUAGE_PLAYS };
-  }
-  await writeScores(userKey, scores.build(), Object.keys($push).length ? { $push } : {});
-}
-
-/**
- * Guest → user on login / signup.
- * Scores add up, picks move over only if the user has not finished setup.
- */
-export async function mergeGuestIntoUser(deviceId, userId) {
-  const guestKey = listenerKeyFrom({ deviceId });
-  const userKey = listenerKeyFrom({ userId });
-  if (!guestKey || !userKey) return;
-
-  await decayIfDue(guestKey);
-  // → taken out first: of two logins at once only one gets it, so scores never add up twice
-  const guest = await TasteProfile.findOneAndDelete(guestKey).lean();
-  if (!guest) return;
-
-  try {
-    // → picks first: they can be repeated safely, the scores (one write) can't
-    if (guest.picks?.completedAt) {
-      await ensureTasteProfile(userKey);
-      await TasteProfile.updateOne(
-        { ...userKey, 'picks.completedAt': null },
-        { $set: { picks: guest.picks } }
-      );
-    }
-    await addGuestScores(guest, userKey);
-  } catch (error) {
-    // → no scores moved: put the guest back for the next login
-    await TasteProfile.collection.insertOne(guest).catch(() => {});
-    throw error;
-  }
 }
