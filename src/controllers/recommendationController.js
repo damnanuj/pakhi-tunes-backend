@@ -16,8 +16,11 @@ const MAX_EXCLUDE = 200;
 const HOME_ROW_LIMIT = 12;
 const MAX_HOME_ROW_LIMIT = 20;
 
-const homeRowLimit = (value) =>
-  Math.min(MAX_HOME_ROW_LIMIT, Math.max(1, parseInt(value, 10) || HOME_ROW_LIMIT));
+// → the Trending playlists See all screen asks for every playlist at once
+const MAX_TRENDING_PLAYLISTS_LIMIT = 200;
+
+const homeRowLimit = (value, max = MAX_HOME_ROW_LIMIT) =>
+  Math.min(max, Math.max(1, parseInt(value, 10) || HOME_ROW_LIMIT));
 
 function parseExclude(input) {
   return String(input ?? '')
@@ -55,8 +58,11 @@ export const getNewFromArtistsReleases = asyncHandler(async (req, res) => {
   success(res, data);
 });
 
-// → Home "Trending playlists": trending playlists blended from the listener's languages
+// → Home "Trending playlists" (row and See all): trending playlists blended from the listener's languages
 export const getTrendingPlaylistsList = asyncHandler(async (req, res) => {
-  const data = await getTrendingPlaylists(listenerKeyFromRequest(req), homeRowLimit(req.query.limit));
+  const data = await getTrendingPlaylists(
+    listenerKeyFromRequest(req),
+    homeRowLimit(req.query.limit, MAX_TRENDING_PLAYLISTS_LIMIT)
+  );
   success(res, data);
 });

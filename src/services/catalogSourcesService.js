@@ -91,13 +91,16 @@ export async function getLanguageCharts(language) {
   return [...charts].sort((a, b) => Number(b.isLanguageChart) - Number(a.isLanguageChart));
 }
 
+// → the source lists about 50 trending playlists per language
+const FEATURED_PLAYLISTS_COUNT = 50;
+
 /** → trending playlists for one language, source order (shared by every listener) */
 export function getFeaturedPlaylists(language) {
   return cached(
-    `featuredPlaylists:${language}`,
+    `featuredPlaylists:${language}:${FEATURED_PLAYLISTS_COUNT}`,
     CATALOG_CACHE_TTL.featuredPlaylists,
     async () => {
-      const list = await fetchFeaturedPlaylists(baseUrl(), language, 30);
+      const list = await fetchFeaturedPlaylists(baseUrl(), language, FEATURED_PLAYLISTS_COUNT);
       return list.length ? list : null;
     },
     []
