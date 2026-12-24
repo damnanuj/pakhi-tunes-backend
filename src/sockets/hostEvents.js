@@ -12,8 +12,9 @@ import {
 import {
   getPlayback,
   openRoom,
-  readPosition,
+  readProgress,
   readTrack,
+  restartSilence,
   roomSnapshot,
   saveHeartbeat,
   savePlayback,
@@ -31,14 +32,14 @@ export function registerHostEvents(io, socket) {
 
   /** Listeners hear about a change first; saving comes after. */
   const tellListeners = (sessionId, event, type, { playback, payload, withTrack }) => {
-    const { positionMs, positionAt, playing, ...track } = playback;
+    const { positionMs, positionAt, playing, repeatMode, ...track } = playback;
     socket.to(sessionRoom(sessionId)).emit(event, {
       type,
       ...(withTrack ? track : { trackId: track.trackId }),
       playing,
       positionMs,
       sentAt: positionAt,
-      repeatMode: payload.repeatMode,
+      repeatMode,
       loading: Boolean(payload.loading),
     });
   };
@@ -48,7 +49,7 @@ export function registerHostEvents(io, socket) {
     on(event, async (payload) => {
       const sessionId = hostedRoomId();
       if (!sessionId) return;
-      const playback = updatePlayback(sessionId, { ...change, ...readPosition(payload) });
+      const playback = updatePlayback(sessionId, { ...change, ...readProgress(payload) });
       tellListeners(sessionId, outgoing, type, { playback, payload });
       await savePlayback(sessionId);
     });
@@ -61,7 +62,7 @@ export function registerHostEvents(io, socket) {
   const changeTrack = async (sessionId, payload) => {
     const playback = updatePlayback(sessionId, {
       ...readTrack(payload),
-      ...readPosition(payload),
+      ...readProgress(payload),
       playing: Boolean(payload.trackId) && payload.playing !== false,
     });
     tellListeners(sessionId, 'session:trackChange', 'TRACK_CHANGE', {
@@ -79,7 +80,7 @@ export function registerHostEvents(io, socket) {
   /** The host is where we think it is: same song, maybe a new position or play/pause. */
   const confirmPlayback = (sessionId, payload) => {
     const playback = updatePlayback(sessionId, {
-      ...readPosition(payload),
+      ...readProgress(payload),
       playing:
         payload.playing === undefined
           ? getPlayback(sessionId).playing
@@ -113,6 +114,7 @@ export function registerHostEvents(io, socket) {
     }
 
     openRoom(session);
+    restartSilence(sessionId);
     socket.data.role = 'host';
     socket.data.sessionId = String(sessionId);
     socket.join(sessionRoom(sessionId));

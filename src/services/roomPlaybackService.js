@@ -9,7 +9,7 @@ const MAX_HOST_DELAY_MS = 10_000;
  * What every open room is playing right now. Listeners are told from here at
  * once; the database copy is for Nearby, joining and server restarts.
  *
- * sessionId → { playback, savedAt, saving }
+ * sessionId → { playback, musicUntil, savedAt, saving }
  */
 const rooms = new Map();
 
@@ -42,17 +42,28 @@ function emptyTrack() {
 }
 
 /**
- * The position in a message from the host, and when it was true. New apps send
- * `at` in server time, which takes the network delay out of the sync.
+ * How far the host is in the song, and when that was true. New apps send `at`
+ * in server time, which takes the network delay out of the sync.
  */
-export function readPosition(payload) {
+export function readProgress(payload) {
   const now = Date.now();
   const at = Number(payload.at);
   const isUsable = at > now - MAX_HOST_DELAY_MS;
   return {
     positionMs: millis(payload.positionMs),
     positionAt: isUsable ? Math.min(at, now) : now,
+    ...(payload.repeatMode ? { repeatMode: text(payload.repeatMode) } : {}),
   };
+}
+
+/**
+ * Until when this room has music, as far as we know. A song that reached its
+ * end without any news from the host counts as silence, unless it repeats.
+ */
+function musicEndsAt({ playing, trackDuration, positionMs, positionAt, repeatMode }) {
+  if (!playing) return 0;
+  if (!trackDuration || repeatMode === 'one') return Infinity;
+  return positionAt + Math.max(0, trackDuration - positionMs);
 }
 
 /** Starts following a room, or takes over what the API saved if that is newer. */
@@ -62,13 +73,16 @@ export function openRoom(session) {
   const known = rooms.get(id);
   if (known && known.playback.positionAt >= positionAt) return;
 
+  const playback = {
+    ...readTrack(session),
+    playing: Boolean(session.playing),
+    positionMs: session.positionMs ?? 0,
+    positionAt,
+    repeatMode: session.repeatMode ?? 'off',
+  };
   rooms.set(id, {
-    playback: {
-      ...readTrack(session),
-      playing: Boolean(session.playing),
-      positionMs: session.positionMs ?? 0,
-      positionAt,
-    },
+    playback,
+    musicUntil: Math.max(known?.musicUntil ?? Date.now(), musicEndsAt(playback)),
     savedAt: known?.savedAt ?? 0,
     saving: known?.saving ?? Promise.resolve(),
   });
@@ -88,8 +102,23 @@ export function getPlayback(sessionId) {
 
 export function updatePlayback(sessionId, change) {
   const room = rooms.get(String(sessionId));
-  if (room) room.playback = { ...room.playback, ...change };
-  return room?.playback ?? null;
+  if (!room) return null;
+  const silentSince = Math.min(room.musicUntil, Date.now());
+  room.playback = { ...room.playback, ...change };
+  room.musicUntil = Math.max(silentSince, musicEndsAt(room.playback));
+  return room.playback;
+}
+
+/** How long nothing has been playing in this room. */
+export function silentForMs(sessionId) {
+  const room = rooms.get(String(sessionId));
+  return room ? Math.max(0, Date.now() - room.musicUntil) : 0;
+}
+
+/** A host who comes back gets the full time again to start a song. */
+export function restartSilence(sessionId) {
+  const room = rooms.get(String(sessionId));
+  if (room) room.musicUntil = Math.max(room.musicUntil, Date.now());
 }
 
 /** The room as the app needs it to start playing: with the position of this moment. */

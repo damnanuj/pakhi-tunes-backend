@@ -2,7 +2,7 @@ import ActiveSession, {
   HOST_REJOIN_WINDOW_MS,
   sessionExpiryDate,
 } from '../models/ActiveSession.js';
-import { forgetRoom, openRoomIds } from './roomPlaybackService.js';
+import { forgetRoom, openRoomIds, silentForMs } from './roomPlaybackService.js';
 
 let ioRef = null;
 let sweepTimer = null;
@@ -10,6 +10,8 @@ let isSweeping = false;
 let hasCaughtUp = false;
 
 const SWEEP_INTERVAL_MS = 10_000;
+/** A room where nothing plays for this long is closed. */
+const IDLE_ROOM_MS = 5 * 60_000;
 /** Connected rooms are marked every few seconds, so an older mark means the server was away. */
 const LOST_ROOM_MS = 30_000;
 
@@ -39,8 +41,8 @@ function leaveClosedRoom(id) {
  * host timeout). Broadcasting is keyed off the sessionId alone so a room that
  * was already deleted by a competing path still notifies its listeners.
  *
- * `reason` tells the app what to show: 'ended' (the host ended it) or
- * 'host-left' (the host didn't come back in time).
+ * `reason` tells the app what to show: 'ended' (the host ended it),
+ * 'host-left' (the host didn't come back in time) or 'idle' (nothing played).
  */
 export async function terminateSession(
   sessionId,
@@ -195,6 +197,14 @@ async function closeRoomsEndedElsewhere() {
   );
 }
 
+/** Ends rooms where the host is here, but nothing has played for a while. */
+async function closeIdleRooms(hosted) {
+  const idle = hosted.filter((id) => silentForMs(id) >= IDLE_ROOM_MS);
+  await Promise.all(
+    idle.map((id) => terminateSession(id, { source: 'idle', reason: 'idle' }))
+  );
+}
+
 /** Ends rooms whose host has been gone for too long. */
 async function closeAbandonedRooms(hosted) {
   const cutoff = new Date(Date.now() - HOST_REJOIN_WINDOW_MS);
@@ -225,6 +235,7 @@ export async function sweepStaleHostSessions() {
     const hosted = hostedRoomIds();
     await keepHostedRoomsAlive(hosted);
     await closeRoomsEndedElsewhere();
+    await closeIdleRooms(hosted);
     await closeAbandonedRooms(hosted);
   } catch (error) {
     console.error('[session] room check failed:', error?.message ?? error);

@@ -70,6 +70,7 @@ const activeSessionSchema = new mongoose.Schema(
     positionMs: { type: Number, default: 0 },
     // When positionMs was true, so a reader can work out the position of now.
     positionAt: { type: Date, default: Date.now },
+    repeatMode: { type: String, default: 'off' },
     listeners: { type: [sessionListenerSchema], default: [] },
     queue: { type: [sessionQueueItemSchema], default: [] },
     visibility: {
