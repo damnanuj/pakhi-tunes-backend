@@ -7,7 +7,7 @@ import {
   getArtistPage,
   getFeaturedPlaylists,
   getNewSongs,
-  getSongMeta,
+  getSongsByIds,
 } from './catalogSourcesService.js';
 import {
   listenerLanguages,
@@ -58,13 +58,15 @@ export async function getBecauseYouListened(key, limit = 12) {
   const seedPlay = await pickSeedPlay(key);
   if (!seedPlay) return { seed: null, results: [] };
 
+  // → read once: the build skips these songs, and so does every later read
+  const mixIds = mixSongIds(key);
   const [built, inMixes] = await Promise.all([
     getOrSet(`because:${listenerTag(key)}:${seedPlay.songId}:${limit}`, BECAUSE_TTL_MS, async () => {
-      const [mixIds, played] = await Promise.all([mixSongIds(key), recentlyPlayedIds(key, PLAYED_WINDOW_DAYS)]);
+      const [mixed, played] = await Promise.all([mixIds, recentlyPlayedIds(key, PLAYED_WINDOW_DAYS)]);
       const songs = await getUpNext({
         key,
         seedSongId: seedPlay.songId,
-        exclude: [...mixIds, ...played],
+        exclude: [...mixed, ...played],
         limit: limit + BECAUSE_SPARE,
         withReasons: true,
       });
@@ -73,7 +75,7 @@ export async function getBecauseYouListened(key, limit = 12) {
       return songs;
     }).catch(() => []),
     // → mixes may rebuild after the row was cached: drop their songs on every read
-    mixSongIds(key),
+    mixIds,
   ]);
 
   return {
@@ -142,11 +144,11 @@ async function listenerArtists(key, profile) {
     add(artist.id, artist.name, LEARNED_MIN_AFFINITY + (1 - LEARNED_MIN_AFFINITY) * (artist.score / best));
   }
 
-  // → lead artists of the latest plays (song details are cached for a week)
+  // → lead artists of the latest plays
   const { songIds } = await recentPlays(key, 10);
-  const songs = await Promise.all(songIds.map((id) => withTimeout(getSongMeta(id), LOOKUP_TIMEOUT_MS, null)));
+  const songs = await withTimeout(getSongsByIds(songIds), LOOKUP_TIMEOUT_MS);
   for (const song of songs) {
-    const lead = song?.artists?.primary?.[0];
+    const lead = song.artists?.primary?.[0];
     if (lead) add(lead.id, lead.name, RECENT_AFFINITY);
   }
 

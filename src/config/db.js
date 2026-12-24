@@ -1,6 +1,10 @@
 import mongoose from "mongoose";
 import User from "../models/User.js";
 
+// → Vercel starts often and cold: checking every index there slows the first request.
+//   The always-on server creates indexes and repairs the old one when it starts.
+const isServerless = process.env.VERCEL === '1';
+
 let cached = global.mongoose;
 
 if (!cached) {
@@ -31,11 +35,14 @@ export const connectDB = async () => {
       serverSelectionTimeoutMS: 5000,
       socketTimeoutMS: 45000,
       family: 4,
+      autoIndex: !isServerless,
+      autoCreate: !isServerless,
     })
     .then((m) => m.connection);
 
   const conn = await cached.promise;
   console.log("MongoDB connected");
+  if (isServerless) return conn;
   try {
     await User.repairGoogleUidIndex();
   } catch (error) {

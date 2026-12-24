@@ -6,7 +6,7 @@ import { fetchFeaturedPlaylists, fetchLanguageCharts } from '../scrapers/chartsS
 import { scrapeNewReleases } from '../scrapers/newReleasesScraper.js';
 import { fetchSongsByIds } from '../scrapers/songDetailsScraper.js';
 import { fetchSongSuggestions } from '../scrapers/songSuggestionsScraper.js';
-import { CATALOG_CACHE_TTL, getOrSet } from '../utils/catalogCache.js';
+import { CATALOG_CACHE_TTL, getOrSet, getOrSetMany } from '../utils/catalogCache.js';
 
 /**
  * Cached catalog lookups shared by the taste setup, Up Next and mixes.
@@ -155,19 +155,25 @@ export function getRadioSongs(seedSongId) {
   );
 }
 
+const songMetaKey = (songId) => `songMeta:${songId}`;
+
 /** → one full song (language, artists, album...) by id */
 export function getSongMeta(songId) {
   return cached(
-    `songMeta:${songId}`,
+    songMetaKey(songId),
     CATALOG_CACHE_TTL.songMeta,
     async () => (await fetchSongsByIds(baseUrl(), [songId]))[0] ?? null,
     null
   );
 }
 
-/** → full songs by id, not cached (ids change per listener) */
+/** → full songs by id, in the order asked; unknown ids are left out */
 export function getSongsByIds(ids) {
-  return fetchSongsByIds(baseUrl(), ids).catch(() => []);
+  return getOrSetMany(ids.map(String), {
+    keyOf: songMetaKey,
+    ttlMs: CATALOG_CACHE_TTL.songMeta,
+    fetchMissing: (missing) => fetchSongsByIds(baseUrl(), missing),
+  }).catch(() => []);
 }
 
 /** → the "Top 50" style chart songs for a language */
