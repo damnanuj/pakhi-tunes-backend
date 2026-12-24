@@ -18,6 +18,7 @@ import {
   withTimeout,
 } from './recommendationCandidates.js';
 import { getUpNext } from './recommendationService.js';
+import { NEW_RELEASE_LANGUAGE_SLUGS } from '../scrapers/newReleasesScraper.js';
 import { blendLists } from '../utils/languageBlend.js';
 import { getTasteProfile, topEntries } from './tasteService.js';
 
@@ -395,14 +396,21 @@ function tasteArtistNames(profile) {
   return [...new Set(names.map(normalise).filter((name) => name.length >= 3))];
 }
 
+/** → a supported language slug, or null */
+export function trendingLanguageOf(value) {
+  const language = String(value ?? '').trim().toLowerCase();
+  return NEW_RELEASE_LANGUAGE_SLUGS.includes(language) ? language : null;
+}
+
 /**
  * "Trending playlists": the source's trending playlists of the listener's
  * languages, blended (first language ~60%), playlists of their artists first.
- * → { languages, results: [{ id, name, image, songCount, followerCount, language }] }
+ * `language` → that one language only (See all's extra tabs).
+ * → { languages, supportedLanguages, results: [{ id, name, image, songCount, followerCount, language }] }
  */
-export async function getTrendingPlaylists(key, limit = 12) {
+export async function getTrendingPlaylists(key, limit = 12, { language = null } = {}) {
   const profile = key ? await getTasteProfile(key) : null;
-  const languages = trendingLanguages(profile);
+  const languages = language ? [language] : trendingLanguages(profile);
   const artistNames = tasteArtistNames(profile);
   const namesArtist = (playlist) => {
     const name = ` ${normalise(playlist.name)} `;
@@ -430,5 +438,5 @@ export async function getTrendingPlaylists(key, limit = 12) {
       followerCount,
       language,
     }));
-  return { languages, results };
+  return { languages, supportedLanguages: NEW_RELEASE_LANGUAGE_SLUGS, results };
 }

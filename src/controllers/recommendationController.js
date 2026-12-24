@@ -5,6 +5,7 @@ import {
   getBecauseYouListened,
   getNewFromArtists,
   getTrendingPlaylists,
+  trendingLanguageOf,
 } from '../services/homeRecommendationService.js';
 import { getUpNext } from '../services/recommendationService.js';
 import { listenerKeyFromRequest } from '../services/tasteService.js';
@@ -59,10 +60,14 @@ export const getNewFromArtistsReleases = asyncHandler(async (req, res) => {
 });
 
 // → Home "Trending playlists" (row and See all): trending playlists blended from the listener's languages
+// → ?language=tamil → that language only (See all tabs beyond the listener's own)
 export const getTrendingPlaylistsList = asyncHandler(async (req, res) => {
+  const language = req.query.language ? trendingLanguageOf(req.query.language) : null;
+  if (req.query.language && !language) throw new AppError('Unsupported language', 400);
   const data = await getTrendingPlaylists(
     listenerKeyFromRequest(req),
-    homeRowLimit(req.query.limit, MAX_TRENDING_PLAYLISTS_LIMIT)
+    homeRowLimit(req.query.limit, MAX_TRENDING_PLAYLISTS_LIMIT),
+    { language }
   );
   success(res, data);
 });
