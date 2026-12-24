@@ -25,17 +25,6 @@ function buildApiUrl(baseUrl, call, params) {
   return url.toString();
 }
 
-function createImageLinks(input) {
-  const raw = Array.isArray(input) ? input[0] : input;
-  const url = typeof raw === 'string' ? raw : raw?.url ?? '';
-  if (!url) return [];
-  const qualities = ['50x50', '150x150', '500x500'];
-  return qualities.map((q) => ({
-    quality: q,
-    url: url.replace(/150x150|50x50|500x500/, q).replace(/^http:\/\//, 'https://'),
-  }));
-}
-
 export function normalizeGenreSlug(input) {
   return String(input ?? '')
     .trim()
@@ -49,7 +38,7 @@ function mapGenreToListItem(genre) {
   return {
     slug: genre.slug,
     name: genre.name,
-    image: createImageLinks(genre.image),
+    image: [], // → the app has its own genre photos
     playlistCount: genre.playlists.length,
   };
 }
@@ -59,7 +48,7 @@ function mapGenreToDetail(genre, songCount) {
     slug: genre.slug,
     name: genre.name,
     songCount,
-    image: createImageLinks(genre.image),
+    image: [], // → the app has its own genre photos
     playlistCount: genre.playlists.length,
   };
 }

@@ -150,7 +150,7 @@ function genreOptions(languages) {
     id: genre.slug,
     name: genre.name,
     type: 'genre',
-    image: genre.image ? [{ quality: '500x500', url: genre.image }] : [],
+    image: [], // → shown as text chips
   }));
 }
 
