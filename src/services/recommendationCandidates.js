@@ -2,6 +2,7 @@ import { getGenreBySlug } from '../config/genreConfig.js';
 import ListeningDaily, { LEGACY_GUEST_SONG_ID } from '../models/ListeningDaily.js';
 import UserSongStats from '../models/UserSongStats.js';
 import { getIstDayKey } from '../utils/istDayKey.js';
+import { DEFAULT_LANGUAGE } from '../utils/languageBlend.js';
 import {
   getAlbumSongs,
   getArtistPage,
@@ -18,7 +19,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const SOURCE_TIMEOUT_MS = 4000;
 // → a play counts as "listened" after 30s (unlocks mixes, seeds them)
 export const MIN_LISTEN_MS = 30 * 1000;
-export const DEFAULT_LANGUAGE = 'hindi';
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -73,19 +73,22 @@ export async function recentlyPlayedIds(key, days = 3) {
   return new Set(rows.map((row) => row.songId));
 }
 
+/** → filter: songs listened to for 30s+ in the last 14 days, `excludeIds` left out */
+const recentListens = (key, excludeIds = []) => ({
+  listenerType: key.listenerType,
+  listenerId: key.listenerId,
+  dayKey: { $gte: getIstDayKey(new Date(Date.now() - 13 * DAY_MS)) },
+  songId: { $nin: [LEGACY_GUEST_SONG_ID, ...excludeIds] },
+  listenedMs: { $gte: MIN_LISTEN_MS },
+});
+
 /**
  * → latest songs listened to for 30s+ (last 14 days), newest first.
  * { songIds, lastPlayAt } · no songIds = nothing listened yet.
  */
 export async function recentPlays(key, limit = 5) {
   if (!key) return { songIds: [], lastPlayAt: null };
-  const rows = await ListeningDaily.find({
-    listenerType: key.listenerType,
-    listenerId: key.listenerId,
-    dayKey: { $gte: getIstDayKey(new Date(Date.now() - 13 * DAY_MS)) },
-    songId: { $ne: LEGACY_GUEST_SONG_ID },
-    listenedMs: { $gte: MIN_LISTEN_MS },
-  })
+  const rows = await ListeningDaily.find(recentListens(key))
     .sort({ lastPlayedAt: -1 })
     .limit(limit * 3)
     .select({ songId: 1, lastPlayedAt: 1 })
@@ -102,13 +105,7 @@ export async function recentPlays(key, limit = 5) {
  */
 export async function latestPlayOutside(key, excludeIds) {
   if (!key) return null;
-  const row = await ListeningDaily.findOne({
-    listenerType: key.listenerType,
-    listenerId: key.listenerId,
-    dayKey: { $gte: getIstDayKey(new Date(Date.now() - 13 * DAY_MS)) },
-    songId: { $nin: [LEGACY_GUEST_SONG_ID, ...excludeIds] },
-    listenedMs: { $gte: MIN_LISTEN_MS },
-  })
+  const row = await ListeningDaily.findOne(recentListens(key, excludeIds))
     .sort({ lastPlayedAt: -1 })
     .select({ lastPlayedAt: 1 })
     .lean();
@@ -126,13 +123,7 @@ const STRONG_LISTEN_SHARE = 0.6;
  */
 export async function pickSeedPlay(key) {
   if (!key) return null;
-  const rows = await ListeningDaily.find({
-    listenerType: key.listenerType,
-    listenerId: key.listenerId,
-    dayKey: { $gte: getIstDayKey(new Date(Date.now() - 13 * DAY_MS)) },
-    songId: { $ne: LEGACY_GUEST_SONG_ID },
-    listenedMs: { $gte: MIN_LISTEN_MS },
-  })
+  const rows = await ListeningDaily.find(recentListens(key))
     .sort({ lastPlayedAt: -1 })
     .limit(30)
     .select({ songId: 1, title: 1, artist: 1, artworkUrl: 1, durationSec: 1, listenedMs: 1 })
@@ -236,9 +227,10 @@ async function coListenedSongs(seedId, key, limit = 15) {
     .select({ listenerType: 1, listenerId: 1 })
     .limit(CO_LISTEN_MAX_LISTENERS)
     .lean();
-  const others = fans.filter(
-    (row) => !(row.listenerType === key?.listenerType && row.listenerId === key?.listenerId)
-  );
+  // → rows are per day, so a daily fan comes back many times: keep each listener once
+  const others = [
+    ...new Map(fans.map((row) => [`${row.listenerType}:${row.listenerId}`, row])).values(),
+  ].filter((row) => !(row.listenerType === key?.listenerType && row.listenerId === key?.listenerId));
   if (!others.length) return { songs: [], counts: new Map() };
 
   const rows = await ListeningDaily.aggregate([

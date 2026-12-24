@@ -1,7 +1,7 @@
 import { GENRE_MAP } from '../config/genreConfig.js';
 import { NEW_RELEASE_LANGUAGE_SLUGS } from '../scrapers/newReleasesScraper.js';
 import { CATALOG_CACHE_TTL, getOrSet } from '../utils/catalogCache.js';
-import { blendLists } from '../utils/languageBlend.js';
+import { blendLists, DEFAULT_LANGUAGE } from '../utils/languageBlend.js';
 import {
   getArtistPage,
   getLanguageCharts,
@@ -15,8 +15,6 @@ const CHART_WEIGHT = 2;
 const MAX_PICKED_ARTISTS = 10;
 const MAX_ALBUMS = 30;
 const MAX_PLAYLISTS = 30;
-
-export const DEFAULT_LANGUAGE = 'hindi';
 
 function titleCase(slug) {
   return slug.charAt(0).toUpperCase() + slug.slice(1);

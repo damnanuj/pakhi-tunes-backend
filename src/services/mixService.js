@@ -1,5 +1,6 @@
 import Mix from '../models/Mix.js';
 import { getIstDayKey } from '../utils/istDayKey.js';
+import { languageShares } from '../utils/languageBlend.js';
 import { getNewSongs, getRadioSongs, getSongsByIds } from './catalogSourcesService.js';
 import {
   buildPool,
@@ -15,7 +16,7 @@ import {
   trendingSongs,
   withTimeout,
 } from './recommendationCandidates.js';
-import { createScorer, languageShares, rankPool } from './recommendationService.js';
+import { createScorer, rankPool } from './recommendationService.js';
 import { getLanguageArtists } from './tasteOptionsService.js';
 import { getTasteProfile, recentSkipIds, topEntries } from './tasteService.js';
 
@@ -261,6 +262,17 @@ function toMixesResponse(doc) {
   };
 }
 
+// → two requests at once share one rebuild, so both get the same mixes
+const building = new Map();
+
+function buildOnce(key, plays) {
+  const id = `${key.listenerType}:${key.listenerId}`;
+  if (!building.has(id)) {
+    building.set(id, buildListenerMixes(key, plays).finally(() => building.delete(id)));
+  }
+  return building.get(id);
+}
+
 /**
  * The listener's Daily Mixes.
  * → locked until a song was listened to for 30s
@@ -268,13 +280,11 @@ function toMixesResponse(doc) {
  */
 export async function getMixes(key) {
   if (!key) return LOCKED;
-  const plays = await recentPlays(key);
+  const [plays, doc] = await Promise.all([recentPlays(key), Mix.findOne(ownerOf(key)).lean()]);
   if (!plays.songIds.length) return LOCKED;
-
-  const doc = await Mix.findOne(ownerOf(key)).lean();
   if (doc && !(await isStale(key, doc, plays))) return toMixesResponse(doc);
 
-  const built = await buildListenerMixes(key, plays).catch(() => null);
+  const built = await buildOnce(key, plays).catch(() => null);
   const result = built ?? doc;
   return result ? toMixesResponse(result) : { isLocked: false, builtAt: null, mixes: [] };
 }

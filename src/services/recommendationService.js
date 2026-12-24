@@ -1,10 +1,11 @@
-import { LEAD_LANGUAGE_SHARE } from '../utils/languageBlend.js';
+import { languageShares } from '../utils/languageBlend.js';
 import { getSongMeta } from './catalogSourcesService.js';
 import {
   gatherUpNextCandidates,
   listenerLanguages,
   primaryArtistIds,
   recentlyPlayedIds,
+  withTimeout,
 } from './recommendationCandidates.js';
 import { getTasteProfile, recentSkipIds } from './tasteService.js';
 
@@ -23,7 +24,8 @@ const SEED_LANGUAGE_SHARE = 0.25;
 const MAX_IN_A_ROW = 2;
 const MAX_PER_ARTIST = 3;
 const MAX_PER_ALBUM = 3;
-const THIS_YEAR = new Date().getFullYear();
+// → the app gives up after 15s: leave room to build the list without the seed's details
+const SEED_TIMEOUT_MS = 6000;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -47,7 +49,7 @@ const popularity = (song) => clamp(Math.log10((Number(song.playCount) || 0) + 1)
 
 const freshness = (song) => {
   const year = Number(song.year);
-  return year ? clamp((year - 1990) / (THIS_YEAR - 1990), 0, 1) : 0.5;
+  return year ? clamp((year - 1990) / (new Date().getFullYear() - 1990), 0, 1) : 0.5;
 };
 
 // → same era as the seed: same year 1, 10+ years apart 0
@@ -145,17 +147,6 @@ export function rankPool(pool, { score, recent = new Set(), skips = new Set(), e
 // ---------------------------------------------------------------------------
 // Variety
 // ---------------------------------------------------------------------------
-
-/**
- * Language shares → first language leads.
- * ['hindi'] → hindi 1 · ['hindi','punjabi','english'] → 0.6 / 0.2 / 0.2
- */
-export function languageShares(languages, leadShare = LEAD_LANGUAGE_SHARE) {
-  const [lead, ...rest] = languages;
-  if (!lead) return new Map();
-  if (!rest.length) return new Map([[lead, 1]]);
-  return new Map([[lead, leadShare], ...rest.map((lang) => [lang, (1 - leadShare) / rest.length])]);
-}
 
 /**
  * Greedy pick from the ranked list with variety rules:
@@ -270,7 +261,10 @@ function reasonFor({ song, sources }, seedArtists) {
  * `withReasons` → each song also gets a short `reason` (Home "Because you listened to").
  */
 export async function getUpNext({ key, seedSongId, exclude = [], limit = 20, withReasons = false }) {
-  const [profile, seed] = await Promise.all([getTasteProfile(key), getSongMeta(seedSongId)]);
+  const [profile, seed] = await Promise.all([
+    getTasteProfile(key),
+    withTimeout(getSongMeta(seedSongId), SEED_TIMEOUT_MS, null),
+  ]);
   const languages = listenerLanguages(profile);
   const { upNextLanguages, shares } = upNextLanguageShares(languages, seed?.language);
 

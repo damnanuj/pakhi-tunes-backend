@@ -1,5 +1,7 @@
 import Guest from '../models/Guest.js';
 import ListeningDaily from '../models/ListeningDaily.js';
+import Mix from '../models/Mix.js';
+import TasteProfile from '../models/TasteProfile.js';
 import { success, successPaginated } from '../utils/apiResponse.js';
 import { AppError } from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -192,7 +194,12 @@ export const deleteGuest = asyncHandler(async (req, res) => {
     throw new AppError('Guest not found', 404);
   }
 
-  await ListeningDaily.deleteMany({ listenerType: 'guest', listenerId: guest.deviceId });
+  const listener = { listenerType: 'guest', listenerId: guest.deviceId };
+  await Promise.all([
+    ListeningDaily.deleteMany(listener),
+    TasteProfile.deleteOne(listener),
+    Mix.deleteOne(listener),
+  ]);
 
   success(res, { deleted: true, id: guest._id.toString() });
 });

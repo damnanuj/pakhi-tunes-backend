@@ -3,12 +3,20 @@
  * First language leads (~60%), the others share the rest.
  */
 
+export const DEFAULT_LANGUAGE = 'hindi';
 export const LEAD_LANGUAGE_SHARE = 0.6;
 
 /** → [0.6, 0.2, 0.2] for 3 lists · [1] for one */
 export function languageWeights(count, leadShare = LEAD_LANGUAGE_SHARE) {
   if (count <= 1) return [1];
   return [leadShare, ...Array(count - 1).fill((1 - leadShare) / (count - 1))];
+}
+
+/** → ['hindi','punjabi','english'] → hindi 0.6 / punjabi 0.2 / english 0.2 · ['hindi'] → hindi 1 */
+export function languageShares(languages) {
+  if (!languages.length) return new Map();
+  const weights = languageWeights(languages.length);
+  return new Map(languages.map((language, i) => [language, weights[i]]));
 }
 
 /**

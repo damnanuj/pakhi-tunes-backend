@@ -2,11 +2,13 @@ import ListeningDaily from '../models/ListeningDaily.js';
 import TasteProfile from '../models/TasteProfile.js';
 import { NEW_RELEASE_LANGUAGE_SLUGS } from '../scrapers/newReleasesScraper.js';
 import { getIstDayKey } from '../utils/istDayKey.js';
+import { DEFAULT_LANGUAGE } from '../utils/languageBlend.js';
 import { normalizeDeviceId } from './guestService.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DECAY_PER_DAY = 0.97;
 const DROP_BELOW = 0.05;
+const MAX_DECAY_ATTEMPTS = 3;
 const MAX_ENTRIES = { languages: 40, artists: 300, albums: 300, genres: 40 };
 const SCORE_FIELDS = Object.keys(MAX_ENTRIES);
 
@@ -18,7 +20,6 @@ const REPEAT_PLAYS = 3;
 const REPEAT_WINDOW_DAYS = 7;
 const MAX_SONG_ARTISTS = 4;
 
-const DEFAULT_LANGUAGE = 'hindi';
 const MAX_HOME_LANGUAGES = 3;
 // → ~10 full listens before listening alone moves Home
 const MIN_LEARNED_LANGUAGE_SCORE = 5;
@@ -99,6 +100,16 @@ function createScoreUpdate() {
       $inc[`${field}.${key}.score`] = ($inc[`${field}.${key}.score`] ?? 0) + amount;
       if (name) $set[`${field}.${key}.name`] = name;
     },
+    /** → removals only take away what is still there, so nothing ends up disliked */
+    limitRemovals(profile) {
+      for (const [path, amount] of Object.entries($inc)) {
+        if (amount >= 0) continue;
+        const [field, id] = path.split('.');
+        const left = Math.max(0, profile?.[field]?.[id]?.score ?? 0);
+        if (left > 0) $inc[path] = Math.max(amount, -left);
+        else delete $inc[path];
+      }
+    },
     build() {
       const update = {};
       if (Object.keys($inc).length) update.$inc = $inc;
@@ -128,7 +139,7 @@ function mergeUpdates(...updates) {
 async function writeScores(key, update, extra = {}) {
   const merged = mergeUpdates(update, extra);
   if (!Object.keys(merged).length) return;
-  await decayIfDue(key);
+  await decayBeforeWrite(key);
   await TasteProfile.updateOne(
     key,
     { ...merged, $setOnInsert: { lastDecayAt: new Date() } },
@@ -158,27 +169,46 @@ function decayField(entries, factor, limit) {
   return Object.fromEntries(rows.map(([id, row]) => [id, { ...row, score: Number(row.score.toFixed(3)) }]));
 }
 
-/** → applies pending decay once per day, returns the fresh lean profile */
-async function decayIfDue(key) {
-  const doc = await TasteProfile.findOne(key).lean();
-  if (!doc) return null;
+const lastDecayOf = (doc) => new Date(doc.lastDecayAt ?? doc.createdAt ?? Date.now());
+const daysSinceDecay = (doc) => Math.floor((Date.now() - lastDecayOf(doc).getTime()) / DAY_MS);
 
-  const lastDecayAt = new Date(doc.lastDecayAt ?? doc.createdAt ?? Date.now());
-  const days = Math.floor((Date.now() - lastDecayAt.getTime()) / DAY_MS);
-  if (days < 1) return doc;
-
+function decayedFields(doc, days) {
   const factor = DECAY_PER_DAY ** days;
-  const $set = { lastDecayAt: new Date(lastDecayAt.getTime() + days * DAY_MS) };
+  const $set = { lastDecayAt: new Date(lastDecayOf(doc).getTime() + days * DAY_MS) };
   for (const field of SCORE_FIELDS) {
     $set[field] = decayField(doc[field], factor, MAX_ENTRIES[field]);
   }
   $set.recentSkips = (doc.recentSkips ?? []).filter(
     (s) => Date.now() - new Date(s.at).getTime() < SKIP_MEMORY_MS
   );
+  return $set;
+}
 
-  // → guarded by lastDecayAt so two parallel calls never decay twice
-  await TasteProfile.updateOne({ ...key, lastDecayAt: doc.lastDecayAt }, { $set });
-  return { ...doc, ...$set };
+/** → applies pending decay once per day, returns the fresh lean profile */
+async function decayIfDue(key) {
+  let doc = await TasteProfile.findOne(key).lean();
+
+  for (let attempt = 1; doc; attempt += 1) {
+    const days = daysSinceDecay(doc);
+    if (days < 1) return doc;
+
+    const $set = decayedFields(doc, days);
+    // → lastDecayAt: two parallel calls never decay twice
+    // → updatedAt: a listen saved since the read is never overwritten
+    const guard = { ...key, lastDecayAt: doc.lastDecayAt };
+    if (doc.updatedAt) guard.updatedAt = doc.updatedAt;
+    const result = await TasteProfile.updateOne(guard, { $set });
+    // → still busy after a few tries: use the decayed numbers now, save them next time
+    if (result.matchedCount || attempt >= MAX_DECAY_ATTEMPTS) return { ...doc, ...$set };
+    doc = await TasteProfile.findOne(key).lean();
+  }
+  return null;
+}
+
+/** → decay must land before new scores do; most days this is one tiny read */
+async function decayBeforeWrite(key) {
+  const dates = await TasteProfile.findOne(key).select({ lastDecayAt: 1, createdAt: 1 }).lean();
+  if (dates && daysSinceDecay(dates) >= 1) await decayIfDue(key);
 }
 
 // ---------------------------------------------------------------------------
@@ -374,7 +404,8 @@ const PICK_FIELDS = {
  */
 export async function saveTastePicks(key, picks, { status, playlistArtists } = {}) {
   if (!key) return null;
-  const previous = (await getTasteProfile(key))?.picks ?? {};
+  const profile = await getTasteProfile(key);
+  const previous = profile?.picks ?? {};
   const scores = createScoreUpdate();
   const $set = {};
 
@@ -408,6 +439,7 @@ export async function saveTastePicks(key, picks, { status, playlistArtists } = {
     $set['picks.skippedAt'] = new Date();
   }
 
+  scores.limitRemovals(profile);
   await writeScores(key, scores.build(), { $set });
   return getTasteProfile(key);
 }
@@ -476,6 +508,25 @@ export function applySafely(task) {
     .catch((error) => console.error('[taste] update failed:', error?.message ?? error));
 }
 
+async function addGuestScores(guest, userKey) {
+  const scores = createScoreUpdate();
+  for (const field of SCORE_FIELDS) {
+    for (const [id, row] of Object.entries(guest[field] ?? {})) {
+      scores.add(field, id, row?.name, row?.score ?? 0);
+    }
+  }
+
+  const $push = {};
+  if (guest.recentSkips?.length) {
+    $push.recentSkips = { $each: guest.recentSkips, $slice: -MAX_SKIPS };
+  }
+  // → the guest's recent listening keeps steering Home right after login
+  if (guest.recentLanguages?.length) {
+    $push.recentLanguages = { $each: guest.recentLanguages, $slice: -RECENT_LANGUAGE_PLAYS };
+  }
+  await writeScores(userKey, scores.build(), Object.keys($push).length ? { $push } : {});
+}
+
 /**
  * Guest → user on login / signup.
  * Scores add up, picks move over only if the user has not finished setup.
@@ -485,34 +536,24 @@ export async function mergeGuestIntoUser(deviceId, userId) {
   const userKey = listenerKeyFrom({ userId });
   if (!guestKey || !userKey) return;
 
-  const guest = await decayIfDue(guestKey);
+  await decayIfDue(guestKey);
+  // → taken out first: of two logins at once only one gets it, so scores never add up twice
+  const guest = await TasteProfile.findOneAndDelete(guestKey).lean();
   if (!guest) return;
 
-  const scores = createScoreUpdate();
-  for (const field of SCORE_FIELDS) {
-    for (const [id, row] of Object.entries(guest[field] ?? {})) {
-      scores.add(field, id, row?.name, row?.score ?? 0);
+  try {
+    // → picks first: they can be repeated safely, the scores (one write) can't
+    if (guest.picks?.completedAt) {
+      await ensureTasteProfile(userKey);
+      await TasteProfile.updateOne(
+        { ...userKey, 'picks.completedAt': null },
+        { $set: { picks: guest.picks } }
+      );
     }
+    await addGuestScores(guest, userKey);
+  } catch (error) {
+    // → no scores moved: put the guest back for the next login
+    await TasteProfile.collection.insertOne(guest).catch(() => {});
+    throw error;
   }
-
-  const extra = { $push: {} };
-  if (guest.recentSkips?.length) {
-    extra.$push.recentSkips = { $each: guest.recentSkips, $slice: -MAX_SKIPS };
-  }
-  // → the guest's recent listening keeps steering Home right after login
-  if (guest.recentLanguages?.length) {
-    extra.$push.recentLanguages = { $each: guest.recentLanguages, $slice: -RECENT_LANGUAGE_PLAYS };
-  }
-  if (!Object.keys(extra.$push).length) delete extra.$push;
-  await writeScores(userKey, scores.build(), extra);
-
-  if (guest.picks?.completedAt) {
-    await ensureTasteProfile(userKey);
-    await TasteProfile.updateOne(
-      { ...userKey, 'picks.completedAt': null },
-      { $set: { picks: guest.picks } }
-    );
-  }
-
-  await TasteProfile.deleteOne(guestKey);
 }
