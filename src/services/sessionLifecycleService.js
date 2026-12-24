@@ -3,10 +3,13 @@ import ActiveSession, { sessionExpiryDate } from '../models/ActiveSession.js';
 let ioRef = null;
 let sweepTimer = null;
 let isSweeping = false;
+let hasCaughtUp = false;
 
 /** Host may drop briefly (background, reconnect) without ending the room. */
 export const HOST_DISCONNECT_GRACE_MS = 90_000;
 const SWEEP_INTERVAL_MS = 10_000;
+/** Connected rooms are marked every few seconds, so an older mark means the server was away. */
+const LOST_ROOM_MS = 30_000;
 
 export function setSessionIo(io) {
   ioRef = io;
@@ -172,6 +175,19 @@ export function emitHostConnection(sessionId, connected) {
   });
 }
 
+/**
+ * Rooms nobody looked after while the server was down or restarting get their
+ * full time again, so their hosts can come back.
+ */
+export async function giveLostRoomsTime() {
+  const now = Date.now();
+  await ActiveSession.updateMany(
+    { hostLastSeenAt: { $lt: new Date(now - LOST_ROOM_MS) } },
+    { $set: { hostConnected: false, hostLastSeenAt: new Date(now) } },
+    { timestamps: false }
+  );
+}
+
 /** Rooms with someone connected to this server, and the ones whose host is here. */
 function connectedRooms() {
   const all = new Set();
@@ -236,6 +252,9 @@ export async function sweepStaleHostSessions() {
   if (isSweeping) return;
   isSweeping = true;
   try {
+    if (!hasCaughtUp) await giveLostRoomsTime();
+    hasCaughtUp = true;
+
     const { all, hosted } = connectedRooms();
     await keepHostedRoomsAlive(hosted);
     await closeRoomsEndedElsewhere(all);
