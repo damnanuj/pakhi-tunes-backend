@@ -235,6 +235,6 @@ activeSessionSchema.methods.toPublicObject = function toPublicObject() {
   };
 };
 
-export { mapQueue };
+export { mapListeners, mapQueue };
 
 export default mongoose.model('ActiveSession', activeSessionSchema);
