@@ -71,7 +71,7 @@ function countArtists(songs, weight, counts) {
   for (const song of songs) {
     for (const artist of song?.artists?.primary ?? []) {
       if (!artist?.id) continue;
-      const row = counts.get(artist.id) ?? { id: artist.id, name: artist.name, image: [], score: 0 };
+      const row = counts.get(artist.id) ?? { id: artist.id, name: artist.name, image: [], cover: song.image ?? [], score: 0 };
       row.score += weight;
       if (!row.image.length && artist.image?.length) row.image = artist.image;
       counts.set(artist.id, row);
@@ -101,9 +101,13 @@ async function buildLanguageArtists(language) {
   return artists.length ? artists : null;
 }
 
+/**
+ * → [{ id, name, image, cover, language }], most played first.
+ * `image` is empty for artists without a photo; `cover` is one of their songs' covers.
+ */
 export async function getLanguageArtists(language) {
   try {
-    return await getOrSet(`tasteArtists:${language}`, CATALOG_CACHE_TTL.languageArtists, () =>
+    return await getOrSet(`tasteArtists2:${language}`, CATALOG_CACHE_TTL.languageArtists, () =>
       buildLanguageArtists(language).then((list) => {
         if (!list) throw new Error('no artists');
         return list;
@@ -118,7 +122,11 @@ export async function getLanguageArtists(language) {
 export async function listTasteArtists(languages, { limit = 30, offset = 0 } = {}) {
   const langs = languages.length ? languages : [DEFAULT_LANGUAGE];
   const lists = await Promise.all(langs.map((lang) => getLanguageArtists(lang)));
-  const all = blendLists(lists);
+  // → no photo of the artist → the cover of one of their songs
+  const all = blendLists(lists).map(({ cover, ...artist }) => ({
+    ...artist,
+    image: artist.image.length ? artist.image : cover,
+  }));
   return { results: all.slice(offset, offset + limit), total: all.length };
 }
 

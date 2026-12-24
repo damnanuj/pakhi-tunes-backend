@@ -26,6 +26,11 @@ export function decodeCatalogHtml(text) {
     .trim();
 }
 
+/** → true for the stock picture (often a logo) sent for artists without a photo */
+export function isPlaceholderImage(url) {
+  return String(url ?? '').includes('/_i/');
+}
+
 export function catalogImageLinks(input) {
   const raw = Array.isArray(input) ? input[0] : input;
   const url = typeof raw === 'string' ? raw : raw?.url ?? '';

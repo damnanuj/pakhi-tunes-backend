@@ -19,6 +19,7 @@ import {
   withTimeout,
 } from './recommendationCandidates.js';
 import { getUpNext } from './recommendationService.js';
+import { isPlaceholderImage } from '../scrapers/catalogScraperShared.js';
 import { NEW_RELEASE_LANGUAGE_SLUGS } from '../scrapers/newReleasesScraper.js';
 import { blendLists } from '../utils/languageBlend.js';
 import { activeGuestMix, getTasteProfile, topEntries } from './tasteService.js';
@@ -212,7 +213,7 @@ async function gatherNewReleases(artists, languages) {
     if (!page) return;
     const artist = byId.get(artists[i].id);
     artist.name = page.artist?.name || artist.name;
-    artist.image = page.artist?.image ?? [];
+    artist.image = (page.artist?.image ?? []).filter((link) => !isPlaceholderImage(link.url));
     const recentAlbums = (page.latestReleases ?? []).filter(
       (album) => isRecentYear(album.year) && !COMPILATION_NAME.test(decode(album.name))
     );
