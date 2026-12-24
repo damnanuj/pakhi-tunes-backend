@@ -1,11 +1,12 @@
-import ActiveSession from '../models/ActiveSession.js';
+import ActiveSession, { sessionExpiryDate } from '../models/ActiveSession.js';
 
 let ioRef = null;
-let hostTimeoutSweeperHandle = null;
+let sweepTimer = null;
+let isSweeping = false;
 
 /** Host may drop briefly (background, reconnect) without ending the room. */
 export const HOST_DISCONNECT_GRACE_MS = 90_000;
-const HOST_TIMEOUT_SWEEP_INTERVAL_MS = 25_000;
+const SWEEP_INTERVAL_MS = 10_000;
 
 export function setSessionIo(io) {
   ioRef = io;
@@ -171,43 +172,79 @@ export function emitHostConnection(sessionId, connected) {
   });
 }
 
+/** Rooms with someone connected to this server, and the ones whose host is here. */
+function connectedRooms() {
+  const all = new Set();
+  const hosted = new Set();
+  for (const { data } of ioRef?.sockets.sockets.values() ?? []) {
+    if (!data.sessionId) continue;
+    all.add(String(data.sessionId));
+    if (data.role === 'host') hosted.add(String(data.sessionId));
+  }
+  return { all: [...all], hosted: [...hosted] };
+}
+
+/** A room lives as long as its host is connected, however quiet the host's app is. */
+async function keepHostedRoomsAlive(hosted) {
+  if (hosted.length === 0) return;
+  const now = new Date();
+  await ActiveSession.updateMany(
+    { _id: { $in: hosted } },
+    {
+      $set: {
+        hostConnected: true,
+        hostLastSeenAt: now,
+        expiresAt: sessionExpiryDate(now.getTime()),
+      },
+    },
+    // → updatedAt stays: Nearby uses it to hide hosts who stopped playing
+    { timestamps: false }
+  );
+}
+
+/** The API runs on another server, so a room ended there still has to be closed here. */
+async function closeRoomsEndedElsewhere(all) {
+  if (all.length === 0) return;
+  const open = await ActiveSession.find({ _id: { $in: all } }).select('_id').lean();
+  const openIds = new Set(open.map((room) => String(room._id)));
+  await Promise.all(
+    all
+      .filter((id) => !openIds.has(id))
+      .map((id) => terminateSession(id, { source: 'ended-elsewhere' }))
+  );
+}
+
+/** Ends rooms whose host has been gone for too long. */
+async function closeAbandonedRooms(hosted) {
+  const cutoff = new Date(Date.now() - HOST_DISCONNECT_GRACE_MS);
+  const abandoned = await ActiveSession.find({
+    _id: { $nin: hosted },
+    hostLastSeenAt: { $lt: cutoff },
+  })
+    .select('_id')
+    .lean();
+  await Promise.all(
+    abandoned.map((room) => terminateSession(room._id, { source: 'host-timeout' }))
+  );
+}
+
 /**
- * End rooms whose host has not been seen within the grace window.
- * Topology-agnostic: driven by MongoDB hostLastSeenAt (works multi-instance).
+ * Regular check of all rooms. The order matters: if rooms can't be marked as
+ * alive, the check stops there and nothing gets closed by mistake.
  */
 export async function sweepStaleHostSessions() {
-  const cutoff = new Date(Date.now() - HOST_DISCONNECT_GRACE_MS);
-  let stale = [];
+  if (isSweeping) return;
+  isSweeping = true;
   try {
-    stale = await ActiveSession.find({
-      hostLastSeenAt: { $lt: cutoff },
-    })
-      .select({ _id: 1 })
-      .lean();
+    const { all, hosted } = connectedRooms();
+    await keepHostedRoomsAlive(hosted);
+    await closeRoomsEndedElsewhere(all);
+    await closeAbandonedRooms(hosted);
   } catch (error) {
-    console.error(
-      '[session] sweepStaleHostSessions query failed:',
-      error?.message ?? error
-    );
-    return { checked: 0, terminated: 0 };
+    console.error('[session] room check failed:', error?.message ?? error);
+  } finally {
+    isSweeping = false;
   }
-
-  if (stale.length === 0) {
-    return { checked: 0, terminated: 0 };
-  }
-
-  const results = await Promise.all(
-    stale.map((session) =>
-      terminateSession(session._id, { source: 'host-timeout' })
-    )
-  );
-  const terminated = results.filter((r) => r.deleted).length;
-  if (terminated > 0) {
-    console.log(
-      `[session] host-timeout sweeper terminated=${terminated} of ${stale.length} stale`
-    );
-  }
-  return { checked: stale.length, terminated };
 }
 
 /** Drop the legacy updatedAt TTL index if it still exists. */
@@ -236,23 +273,13 @@ export async function dropLegacySessionTtlIndex() {
 }
 
 export function startHostTimeoutSweeper() {
-  if (hostTimeoutSweeperHandle) return;
+  if (sweepTimer) return;
   void dropLegacySessionTtlIndex();
   void sweepStaleHostSessions();
-  hostTimeoutSweeperHandle = setInterval(() => {
-    void sweepStaleHostSessions();
-  }, HOST_TIMEOUT_SWEEP_INTERVAL_MS);
+  sweepTimer = setInterval(() => void sweepStaleHostSessions(), SWEEP_INTERVAL_MS);
   // Allow the process to exit without waiting on the interval (Node/tests).
-  if (typeof hostTimeoutSweeperHandle.unref === 'function') {
-    hostTimeoutSweeperHandle.unref();
-  }
+  sweepTimer.unref();
   console.log(
-    `[session] host-timeout sweeper started graceMs=${HOST_DISCONNECT_GRACE_MS} intervalMs=${HOST_TIMEOUT_SWEEP_INTERVAL_MS}`
+    `[session] room check started graceMs=${HOST_DISCONNECT_GRACE_MS} intervalMs=${SWEEP_INTERVAL_MS}`
   );
-}
-
-export function stopHostTimeoutSweeper() {
-  if (!hostTimeoutSweeperHandle) return;
-  clearInterval(hostTimeoutSweeperHandle);
-  hostTimeoutSweeperHandle = null;
 }
