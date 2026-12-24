@@ -5,6 +5,7 @@ import {
   getAlbumSongs,
   getArtistLatestSongs,
   getArtistPage,
+  getFeaturedPlaylists,
   getNewSongs,
   getSongMeta,
 } from './catalogSourcesService.js';
@@ -17,6 +18,7 @@ import {
   withTimeout,
 } from './recommendationCandidates.js';
 import { getUpNext } from './recommendationService.js';
+import { blendLists } from '../utils/languageBlend.js';
 import { getTasteProfile, topEntries } from './tasteService.js';
 
 /**
@@ -357,4 +359,76 @@ export async function getNewFromArtists(key, limit = 12) {
 
   // → played filter on every read, so a song played since the cache was built drops out
   return { results: pickReleases(items, played, limit).map(toRelease) };
+}
+
+// ---------------------------------------------------------------------------
+// Trending playlists
+// ---------------------------------------------------------------------------
+
+// → no DNA and no clear listening yet: a mixed row, Hindi leading
+const TRENDING_DEFAULT_LANGUAGES = ['hindi', 'punjabi', 'english'];
+// → the row is always a blend: one-language listeners get the defaults after theirs
+const TRENDING_MIN_LANGUAGES = 3;
+const TRENDING_MAX_LANGUAGES = 4;
+// → tiny playlists feel empty when opened
+const MIN_PLAYLIST_SONGS = 10;
+const TRENDING_ARTIST_COUNT = 8;
+
+const normalise = (text) => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+/** → languages for the row, the listener's own first */
+function trendingLanguages(profile) {
+  // → no taste yet → ['hindi'] → hindi, punjabi, english
+  const own = listenerLanguages(profile).slice(0, TRENDING_MAX_LANGUAGES);
+  return [...new Set([...own, ...TRENDING_DEFAULT_LANGUAGES])].slice(
+    0,
+    Math.max(TRENDING_MIN_LANGUAGES, own.length)
+  );
+}
+
+/** → names of the listener's artists, for spotting their playlists ("Let's Play - Cheema Y") */
+function tasteArtistNames(profile) {
+  const names = [
+    ...(profile?.picks?.artists ?? []).map((artist) => artist.name),
+    ...topEntries(profile, 'artists', TRENDING_ARTIST_COUNT).map((artist) => artist.name),
+  ];
+  return [...new Set(names.map(normalise).filter((name) => name.length >= 3))];
+}
+
+/**
+ * "Trending playlists": the source's trending playlists of the listener's
+ * languages, blended (first language ~60%), playlists of their artists first.
+ * → { languages, results: [{ id, name, image, songCount, followerCount, language }] }
+ */
+export async function getTrendingPlaylists(key, limit = 12) {
+  const profile = key ? await getTasteProfile(key) : null;
+  const languages = trendingLanguages(profile);
+  const artistNames = tasteArtistNames(profile);
+  const namesArtist = (playlist) => {
+    const name = ` ${normalise(playlist.name)} `;
+    return artistNames.some((artist) => name.includes(` ${artist} `));
+  };
+
+  const lists = await Promise.all(
+    languages.map(async (language) => {
+      const playlists = (await withTimeout(getFeaturedPlaylists(language), LOOKUP_TIMEOUT_MS, [])) ?? [];
+      const full = playlists
+        .filter((playlist) => playlist.songCount >= MIN_PLAYLIST_SONGS)
+        .map((playlist) => ({ ...playlist, language }));
+      // → stable: source trending order is kept inside each group
+      return [...full.filter(namesArtist), ...full.filter((playlist) => !namesArtist(playlist))];
+    })
+  );
+
+  const results = blendLists(lists)
+    .slice(0, limit)
+    .map(({ id, name, image, songCount, followerCount, language }) => ({
+      id,
+      name,
+      image,
+      songCount,
+      followerCount,
+      language,
+    }));
+  return { languages, results };
 }

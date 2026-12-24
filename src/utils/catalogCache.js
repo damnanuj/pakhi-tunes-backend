@@ -13,6 +13,7 @@ export const CATALOG_CACHE_TTL = {
   artistPage: TWO_DAYS_MS,
   artistLatest: 12 * ONE_HOUR_MS,
   charts: 24 * ONE_HOUR_MS,
+  featuredPlaylists: 6 * ONE_HOUR_MS,
   playlistSongs: 6 * ONE_HOUR_MS,
   radio: 30 * 60 * 1000,
   songMeta: 7 * 24 * ONE_HOUR_MS,

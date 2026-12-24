@@ -2,7 +2,7 @@ import { scrapeAlbumSongs } from '../scrapers/albumSongsScraper.js';
 import { fetchArtistLatestSongIds, fetchArtistPage } from '../scrapers/artistPageScraper.js';
 import { scrapeArtistSongs } from '../scrapers/artistSongsScraper.js';
 import { scrapeCatalogPlaylist } from '../scrapers/catalogPlaylistScraper.js';
-import { fetchLanguageCharts } from '../scrapers/chartsScraper.js';
+import { fetchFeaturedPlaylists, fetchLanguageCharts } from '../scrapers/chartsScraper.js';
 import { scrapeNewReleases } from '../scrapers/newReleasesScraper.js';
 import { fetchSongsByIds } from '../scrapers/songDetailsScraper.js';
 import { fetchSongSuggestions } from '../scrapers/songSuggestionsScraper.js';
@@ -89,6 +89,19 @@ export async function getLanguageCharts(language) {
     []
   );
   return [...charts].sort((a, b) => Number(b.isLanguageChart) - Number(a.isLanguageChart));
+}
+
+/** → trending playlists for one language, source order (shared by every listener) */
+export function getFeaturedPlaylists(language) {
+  return cached(
+    `featuredPlaylists:${language}`,
+    CATALOG_CACHE_TTL.featuredPlaylists,
+    async () => {
+      const list = await fetchFeaturedPlaylists(baseUrl(), language, 30);
+      return list.length ? list : null;
+    },
+    []
+  );
 }
 
 /** → first `limit` songs of a catalog playlist or chart */

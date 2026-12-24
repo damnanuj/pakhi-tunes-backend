@@ -35,3 +35,34 @@ export async function fetchLanguageCharts(baseUrl, language) {
       };
     });
 }
+
+/**
+ * Trending (featured) playlists for one language, in the source's order.
+ * → [{ id, name, type: 'playlist', image, songCount, followerCount }]
+ */
+export async function fetchFeaturedPlaylists(baseUrl, language, count = 30) {
+  const lang = String(language ?? '').trim().toLowerCase();
+  if (!baseUrl || !/^[a-z]{2,20}$/.test(lang)) return [];
+
+  const url = buildCatalogApiUrl(baseUrl, 'content.getFeaturedPlaylists', {
+    fetch_from_serialized_files: true,
+    p: 1,
+    n: count,
+  });
+  const { data } = await axios.get(url, {
+    headers: { 'User-Agent': CATALOG_UA, Cookie: `L=${lang}` },
+    timeout: 15000,
+  });
+
+  const list = Array.isArray(data?.data) ? data.data : [];
+  return list
+    .filter((playlist) => playlist?.id && /^\d+$/.test(String(playlist.id)))
+    .map((playlist) => ({
+      id: String(playlist.id),
+      name: decodeCatalogHtml(playlist.title ?? playlist.listname),
+      type: 'playlist',
+      image: catalogImageLinks(playlist.image),
+      songCount: Number(playlist.more_info?.song_count) || 0,
+      followerCount: Number(playlist.more_info?.follower_count) || 0,
+    }));
+}

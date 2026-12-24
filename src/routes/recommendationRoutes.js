@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   getBecauseYouListenedSongs,
   getNewFromArtistsReleases,
+  getTrendingPlaylistsList,
   getUpNextSongs,
 } from '../controllers/recommendationController.js';
 import { optionalAuth } from '../middlewares/auth.js';
@@ -17,5 +18,7 @@ router.get('/up-next', optionalAuth, getUpNextSongs);
 router.get('/because-you-listened', optionalAuth, getBecauseYouListenedSongs);
 // → Home row: the last 60 days of releases by the listener's artists
 router.get('/new-from-artists', optionalAuth, getNewFromArtistsReleases);
+// → Home row: trending playlists blended from the listener's languages
+router.get('/trending-playlists', optionalAuth, getTrendingPlaylistsList);
 
 export default router;
