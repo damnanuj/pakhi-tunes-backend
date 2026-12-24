@@ -36,3 +36,23 @@ export function catalogImageLinks(input) {
     url: https.replace(/50x50|150x150|500x500/, quality),
   }));
 }
+
+// → the site's own brand is one 8-letter name made of two words (3 + 5 letters)
+const BRAND_SPLIT = 3;
+
+function sourceLabelPattern() {
+  try {
+    const { hostname } = new URL(process.env.SCRAPER_SOURCE_BASE_URL);
+    const brand = hostname.split('.').at(-2) ?? '';
+    const words = [brand.slice(0, BRAND_SPLIT), brand.slice(BRAND_SPLIT)];
+    // → plain letters only, so nothing in the host can act as a pattern
+    return words.every((word) => /^[a-z]{3,}$/i.test(word)) ? new RegExp(words.join('|'), 'i') : null;
+  } catch {
+    return null;
+  }
+}
+
+/** → true when a label names the source site itself; those are never shown */
+export function namesTheSource(text) {
+  return sourceLabelPattern()?.test(text) ?? false;
+}

@@ -244,7 +244,7 @@ export const limiters = {
     methods: ['GET'],
   }),
   // Short burst cap on top of the per-minute limit. The home screen sends
-  // about five catalog calls at once, so 20 per 5 seconds leaves headroom.
+  // about nine catalog calls at once, so 20 per 5 seconds leaves headroom.
   catalogBurst: createLimiter({
     windowMs: 5_000,
     limit: 20,

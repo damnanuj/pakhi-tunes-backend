@@ -6,6 +6,7 @@ import {
   catalogImageLinks,
   CATALOG_UA,
   decodeCatalogHtml,
+  namesTheSource,
 } from './catalogScraperShared.js';
 
 const CACHE_TTL_MS = 3 * 60 * 1000;
@@ -24,7 +25,7 @@ const inFlight = new Map();
 function cleanLabel(text) {
   const value = decodeCatalogHtml(text);
   if (!value) return '';
-  if (/saavn|jio/i.test(value)) return '';
+  if (namesTheSource(value)) return '';
   return value;
 }
 
