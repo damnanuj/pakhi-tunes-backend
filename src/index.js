@@ -5,6 +5,7 @@ import cron from 'node-cron';
 import app from './app.js';
 import { connectDB } from './config/db.js';
 import { registerSessionSocket } from './sockets/sessionSocket.js';
+import { saveAllRooms } from './services/roomPlaybackService.js';
 import { startHostTimeoutSweeper } from './services/sessionLifecycleService.js';
 import { cleanupInactiveGuests } from './jobs/guestCleanup.js';
 import { runPresenceMinuteJobs } from './jobs/presenceJobs.js';
@@ -23,6 +24,14 @@ export function getIo() {
 
 const isVercel = process.env.VERCEL === '1';
 
+/** Render stops the old server on every deploy: save where each room is first. */
+function saveRoomsBeforeStopping() {
+  process.once('SIGTERM', async () => {
+    await Promise.race([saveAllRooms(), new Promise((resolve) => setTimeout(resolve, 5_000))]);
+    process.exit(0);
+  });
+}
+
 if (!isVercel) {
   connectDB()
     .then(() => {
@@ -33,6 +42,7 @@ if (!isVercel) {
       });
       registerSessionSocket(io);
       startHostTimeoutSweeper();
+      saveRoomsBeforeStopping();
 
       httpServer.listen(PORT, () => {
         console.log(`Server running on port ${PORT}`);
